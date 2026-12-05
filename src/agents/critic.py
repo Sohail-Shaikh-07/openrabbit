@@ -34,7 +34,6 @@ logger = logging.getLogger(__name__)
 
 MergeRisk = Literal["minimal", "low", "medium", "high", "critical"]
 
-_CORROBORATION_LINE_WINDOW = 5
 _SPECULATIVE_CONFIDENCE_CEILING = 0.75
 
 _CATEGORY_AUTHORITY: dict[str, int] = {
@@ -454,20 +453,22 @@ def _authority_key(finding: Finding) -> tuple[int, int, float]:
 def _same_underlying_issue(a: Finding, b: Finding) -> bool:
     if _normalise_path(a.file) != _normalise_path(b.file):
         return False
-    if abs(a.line - b.line) > _CORROBORATION_LINE_WINDOW:
+    if a.title.strip().lower() == b.title.strip().lower() and abs(a.line - b.line) <= 2:
+        return True
+    if a.line != b.line:
         return False
-    if a.title.strip().lower() == b.title.strip().lower():
-        return True
-    a_kind = _semantic_kind(a)
-    b_kind = _semantic_kind(b)
-    if a_kind and a_kind == b_kind:
-        return True
     a_tokens = _significant_tokens(a.title)
     b_tokens = _significant_tokens(b.title)
     if len(a_tokens) >= 2 and len(b_tokens) >= 2:
         overlap = len(a_tokens & b_tokens) / min(len(a_tokens), len(b_tokens))
         if overlap >= 0.6:
             return True
+    a_kind = _semantic_kind(a)
+    b_kind = _semantic_kind(b)
+    if a_kind and a_kind == b_kind:
+        a_all = _significant_tokens(f"{a.title} {a.reason}")
+        b_all = _significant_tokens(f"{b.title} {b.reason}")
+        return bool(a_all & b_all)
     return False
 
 

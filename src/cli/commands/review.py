@@ -290,10 +290,14 @@ async def run_review(
         quality_results=model_quality_results,
         command="review",
     )
-    final_confidence = compute_confidence_assessment(
-        [rf.finding for rf in ranked],
-        pr_payload=payload,
-        quality_results=quality_results,
+    final_confidence = (
+        compute_confidence_assessment(
+            [rf.finding for rf in ranked],
+            pr_payload=payload,
+            quality_results=quality_results,
+        )
+        if run_agents
+        else None
     )
     return {
         "repo": handle.full_name,
@@ -311,7 +315,7 @@ async def run_review(
         "published_findings_count": 0 if dry_run else len(publish_ranked),
         "dropped_findings_count": dropped_findings_count,
         "critic_dropped_count": critic_dropped_count,
-        "confidence_score": final_confidence.as_dict(),
+        "confidence_score": (final_confidence.as_dict() if final_confidence is not None else None),
         "skipped_paths_count": len(skipped_paths),
         "skipped_paths": skipped_paths,
         "ast_instruction_count": len(controls_result.ast_matches),

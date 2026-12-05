@@ -77,6 +77,41 @@ async def test_critic_corroborates_cross_agent_duplicate_and_prefers_domain_auth
 
 
 @pytest.mark.asyncio
+async def test_critic_preserves_distinct_defects_on_nearby_lines() -> None:
+    first_sql = _finding(
+        severity=Severity.high,
+        category="security",
+        file="src/users.py",
+        line=10,
+        title="SQL injection in user lookup",
+        reason="email parameter is interpolated into SELECT query.",
+    )
+    second_sql = _finding(
+        severity=Severity.high,
+        category="security",
+        file="src/users.py",
+        line=14,
+        title="SQL injection in audit insert",
+        reason="actor_ip is interpolated into INSERT audit_log query.",
+    )
+    state: ReviewState = {
+        "agent_results": [
+            AgentResult(
+                agent="security",
+                findings=[first_sql, second_sql],
+                confidence=0.9,
+                execution_time=0.1,
+            )
+        ]
+    }
+
+    report = await SelfReflectionCritic().verify(state)
+
+    assert len(report.verified_findings) == 2
+    assert report.rejected_findings == []
+
+
+@pytest.mark.asyncio
 async def test_critic_drops_empty_speculative_and_learning_suppressed_findings() -> None:
     empty = _finding(title="   ", reason="")
     speculative = _finding(
