@@ -50,14 +50,27 @@ _LANGUAGES_BY_SUFFIX: dict[str, str] = {
     ".py": "python",
     ".js": "javascript",
     ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
     ".ts": "typescript",
-    ".tsx": "typescript",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".tsx": "tsx",
     ".go": "go",
     ".rs": "rust",
     ".java": "java",
-    ".rb": "ruby",
-    ".kt": "kotlin",
+    ".c": "c",
+    ".h": "c",
+    ".cpp": "cpp",
+    ".cc": "cpp",
+    ".cxx": "cpp",
+    ".hpp": "cpp",
+    ".hh": "cpp",
+    ".hxx": "cpp",
     ".cs": "csharp",
+    ".rb": "ruby",
+    ".php": "php",
+    ".kt": "kotlin",
 }
 
 _DOC_SUFFIXES: frozenset[str] = frozenset({".md", ".mdx", ".rst"})
@@ -251,7 +264,7 @@ def _is_test_path(relative: Path) -> bool:
     name = relative.name
     if name.startswith("test_") and relative.suffix == ".py":
         return True
-    if name.endswith("_test.py"):
+    if name.endswith("_test.py") or name.endswith("_test.go"):
         return True
     if name.endswith((".test.ts", ".test.tsx")):
         return True

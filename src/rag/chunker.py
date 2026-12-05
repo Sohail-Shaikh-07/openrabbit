@@ -3,9 +3,11 @@
 Converts raw :class:`~rag.scanner.FileRecord` objects into vector-store-ready
 :class:`Chunk` instances. Three strategies are implemented:
 
-* **AST chunking** (Python, JavaScript, TypeScript) -- top-level functions and
-  classes are extracted via Tree-sitter. Each becomes its own chunk so that
-  retrieval returns semantically complete units of code.
+* **AST chunking** (12 languages: Python, JavaScript, TypeScript, TSX, Go,
+  Rust, Java, C, C++, C#, Ruby, PHP) -- top-level functions, methods, classes,
+  structs, interfaces, traits, and impl blocks are extracted via Tree-sitter.
+  Each becomes its own chunk so that retrieval returns semantically complete
+  units of code.
 
 * **Section chunking** (Markdown) -- the text is split on ATX headings
   (``#``, ``##``, ...). Sections that exceed the window size are further split
@@ -42,12 +44,23 @@ logger = logging.getLogger(__name__)
 _CHUNK_WINDOW = 1000
 _CHUNK_OVERLAP = 150
 
-# Language names used by tree-sitter-language-pack.
-_LANG_PYTHON = "python"
-_LANG_JS = "javascript"
-_LANG_TS = "typescript"
-
-_AST_LANGUAGES: frozenset[str] = frozenset({_LANG_PYTHON, _LANG_JS, _LANG_TS})
+SUPPORTED_AST_LANGUAGES: frozenset[str] = frozenset(
+    {
+        "python",
+        "javascript",
+        "typescript",
+        "tsx",
+        "go",
+        "rust",
+        "java",
+        "c",
+        "cpp",
+        "csharp",
+        "ruby",
+        "php",
+    }
+)
+_AST_LANGUAGES = SUPPORTED_AST_LANGUAGES
 
 
 class ChunkKind(StrEnum):
@@ -60,28 +73,7 @@ class ChunkKind(StrEnum):
 
 @dataclass(frozen=True)
 class Chunk:
-    """One unit of content ready to be embedded.
-
-    Attributes
-    ----------
-    source_path:
-        Repository-relative path of the file this chunk came from.
-    kind:
-        Whether this is a function, class, or prose section.
-    name:
-        Human-readable identifier (function/class name or heading text).
-    text:
-        The actual source text to embed.
-    language:
-        Language tag (``"python"``, ``"javascript"``, ``"typescript"``, or
-        ``None`` for prose).
-    byte_span:
-        ``(start, end)`` byte offsets within the original file content.
-        For markdown sections this is an approximation based on character
-        position rather than a precise byte offset.
-    metadata:
-        Scanner-provided structured context such as repository guideline scope.
-    """
+    """One unit of content ready to be embedded."""
 
     source_path: Path
     kind: ChunkKind
@@ -98,26 +90,10 @@ class Chunk:
 
 
 class Chunker:
-    """Converts a :class:`~rag.scanner.FileRecord` into a list of :class:`Chunk` objects.
-
-    Usage::
-
-        from rag.chunker import Chunker
-        from rag.scanner import RepositoryScanner
-
-        scanner = RepositoryScanner()
-        chunker = Chunker()
-        for record in scanner.scan(repo_root):
-            for chunk in chunker.chunk(record):
-                ...  # embed and store
-    """
+    """Converts a :class:`~rag.scanner.FileRecord` into a list of :class:`Chunk` objects."""
 
     def chunk(self, record: FileRecord) -> list[Chunk]:
-        """Return chunks for *record*.
-
-        Returns an empty list when the file kind is :attr:`FileKind.other` or
-        when the file cannot be read.
-        """
+        """Return chunks for *record*."""
         if record.kind is FileKind.other:
             return []
 
@@ -130,16 +106,17 @@ class Chunker:
         if not text.strip():
             return []
 
-        # Source files with a supported language get AST chunking.
-        if record.kind in (FileKind.source, FileKind.tests) and record.language in _AST_LANGUAGES:
-            return _ast_chunks(text, record)
+        normalized_lang = _normalize_ast_language(record.language, record.path)
+        if (
+            record.kind in (FileKind.source, FileKind.tests)
+            and normalized_lang in SUPPORTED_AST_LANGUAGES
+        ):
+            return _ast_chunks(text, record, parser_language=normalized_lang)
 
-        # Documentation, rules, and everything else falls back to section chunking.
         suffix = record.path.suffix.lower()
         if suffix in {".md", ".mdx", ".rst"}:
             return _markdown_chunks(text, record)
 
-        # Non-markdown doc files get a single section chunk.
         return [
             Chunk(
                 source_path=record.path,
@@ -154,34 +131,65 @@ class Chunker:
 
 
 # ---------------------------------------------------------------------------
-# AST chunking (Python / JS / TS)
+# AST chunking (12 languages)
 # ---------------------------------------------------------------------------
 
-# Node type names that map to ChunkKind.function
 _FUNCTION_NODE_TYPES: frozenset[str] = frozenset(
     {
-        # Python
-        "function_definition",
-        # JavaScript / TypeScript
-        "function_declaration",
-        "method_definition",
-        # Arrow functions assigned to a variable (lexical_declaration or
-        # expression_statement wrapping an assignment_expression).
-        # We handle these via the parent walk below.
+        "function_definition",  # Python, C, C++, PHP
+        "function_declaration",  # JS, TS, TSX, Go
+        "method_definition",  # JS, TS, TSX
+        "method_declaration",  # Go, Java, C#, PHP
+        "constructor_declaration",  # Java, C#
+        "function_item",  # Rust
+        "method",  # Ruby
+        "singleton_method",  # Ruby
     }
 )
 
 _CLASS_NODE_TYPES: frozenset[str] = frozenset(
     {
         "class_definition",  # Python
-        "class_declaration",  # JS / TS
+        "class_declaration",  # JS, TS, TSX, Java, C#, PHP
+        "interface_declaration",  # TS, TSX, Java, C#, PHP
+        "enum_declaration",  # TS, TSX, Java, C#, PHP
+        "record_declaration",  # Java, C#
+        "trait_declaration",  # PHP
+        "struct_declaration",  # C#
+        "struct_item",  # Rust
+        "enum_item",  # Rust
+        "trait_item",  # Rust
+        "impl_item",  # Rust
+        "class",  # Ruby
     }
 )
 
-# For arrow functions: variable_declarator -> arrow_function
-_ARROW_FUNCTION_TYPE = "arrow_function"
+_CONTAINER_NODE_TYPES: frozenset[str] = frozenset(
+    {
+        "export_statement",
+        "namespace_definition",
+        "namespace_declaration",
+        "file_scoped_namespace_declaration",
+        "declaration_list",
+        "mod_item",
+        "module",
+        "body_statement",
+    }
+)
+
+_ARROW_FUNCTION_TYPES: frozenset[str] = frozenset({"arrow_function", "function_expression"})
 _VARIABLE_DECLARATOR_TYPE = "variable_declarator"
-_LEXICAL_DECLARATION_TYPE = "lexical_declaration"
+_LEXICAL_DECLARATION_TYPES: frozenset[str] = frozenset(
+    {"lexical_declaration", "variable_declaration"}
+)
+
+
+def _normalize_ast_language(language: str | None, path: Path) -> str | None:
+    if path.suffix.lower() == ".tsx":
+        return "tsx"
+    if language == "c_sharp":
+        return "csharp"
+    return language
 
 
 def _get_parser(language: str) -> Any:
@@ -191,24 +199,67 @@ def _get_parser(language: str) -> Any:
     return get_parser(language)
 
 
+def _decode(node: Node, source_bytes: bytes) -> str:
+    return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
+
+
+def _extract_c_declarator_name(node: Node, source_bytes: bytes) -> str | None:
+    current: Node | None = node.child_by_field_name("declarator")
+    visited = 0
+    while current is not None and visited < 8:
+        visited += 1
+        if current.type in {
+            "identifier",
+            "field_identifier",
+            "qualified_identifier",
+            "destructor_name",
+        }:
+            return _decode(current, source_bytes)
+        nxt = current.child_by_field_name("declarator")
+        if nxt is not None:
+            current = nxt
+            continue
+        name_field = current.child_by_field_name("name")
+        if name_field is not None:
+            return _decode(name_field, source_bytes)
+        break
+    return None
+
+
 def _node_name(node: Node, source_bytes: bytes) -> str:
-    """Extract a human-readable name from a Tree-sitter node."""
-    # Python uses ``identifier``, JS uses ``identifier`` or ``property_identifier``,
-    # TypeScript uses ``type_identifier`` for class names.
-    _NAME_TYPES = ("identifier", "property_identifier", "type_identifier")
+    """Extract a human-readable name from a Tree-sitter node across 12 languages."""
+    name_field = node.child_by_field_name("name")
+    if name_field is not None:
+        return _decode(name_field, source_bytes)
+
+    type_field = node.child_by_field_name("type")
+    if node.type == "impl_item" and type_field is not None:
+        return _decode(type_field, source_bytes)
+
+    c_name = _extract_c_declarator_name(node, source_bytes)
+    if c_name:
+        return c_name
+
+    name_types = (
+        "identifier",
+        "property_identifier",
+        "type_identifier",
+        "field_identifier",
+        "constant",
+        "name",
+    )
     for child in node.children:
-        if child.type in _NAME_TYPES:
-            return source_bytes[child.start_byte : child.end_byte].decode("utf-8", errors="replace")
+        if child.type in name_types:
+            return _decode(child, source_bytes)
     return "<anonymous>"
 
 
-def _ast_chunks(text: str, record: FileRecord) -> list[Chunk]:
+def _ast_chunks(text: str, record: FileRecord, *, parser_language: str) -> list[Chunk]:
     """Parse *text* with Tree-sitter and return one chunk per top-level definition."""
-    assert record.language is not None
     try:
-        parser = _get_parser(record.language)
+        parser = _get_parser(parser_language)
     except Exception:
-        logger.exception("failed to load Tree-sitter parser for %s", record.language)
+        logger.exception("failed to load Tree-sitter parser for %s", parser_language)
         return []
 
     source_bytes = text.encode("utf-8")
@@ -221,9 +272,17 @@ def _ast_chunks(text: str, record: FileRecord) -> list[Chunk]:
 
 
 def _walk_top_level(node: Node, source_bytes: bytes, record: FileRecord, out: list[Chunk]) -> None:
-    """Walk direct children of *node* and collect function/class chunks."""
-    for child in node.children:
+    """Walk top-level definitions (unwrapping module/namespace/export wrappers)."""
+    for child in node.named_children:
         node_type: str = child.type
+
+        if node_type == "decorated_definition":
+            _handle_decorated_definition(child, source_bytes, record, out)
+            continue
+
+        if node_type == "template_declaration":
+            _handle_template_declaration(child, source_bytes, record, out)
+            continue
 
         if node_type in _FUNCTION_NODE_TYPES:
             name = _node_name(child, source_bytes)
@@ -235,25 +294,118 @@ def _walk_top_level(node: Node, source_bytes: bytes, record: FileRecord, out: li
             out.append(_make_code_chunk(child, name, ChunkKind.klass, source_bytes, record))
             continue
 
-        # Arrow functions: const/let/var identifier = (...) => ...
-        if node_type == _LEXICAL_DECLARATION_TYPE:
+        if node_type in {"struct_specifier", "class_specifier"}:
+            if child.child_by_field_name("body") is not None:
+                name = _node_name(child, source_bytes)
+                out.append(_make_code_chunk(child, name, ChunkKind.klass, source_bytes, record))
+            continue
+
+        if node_type == "type_declaration":
+            _handle_go_type_declaration(child, source_bytes, record, out)
+            continue
+
+        if node_type in _LEXICAL_DECLARATION_TYPES:
             _handle_lexical_declaration(child, source_bytes, record, out)
             continue
 
-        # expression_statement containing assignment_expression (var = () => {})
         if node_type == "expression_statement":
             _handle_expression_statement(child, source_bytes, record, out)
+            continue
+
+        if node_type in _CONTAINER_NODE_TYPES:
+            _walk_top_level(child, source_bytes, record, out)
+
+
+def _handle_decorated_definition(
+    node: Node,
+    source_bytes: bytes,
+    record: FileRecord,
+    out: list[Chunk],
+) -> None:
+    definition = node.child_by_field_name("definition")
+    if definition is None:
+        return
+    if definition.type in _FUNCTION_NODE_TYPES:
+        out.append(
+            _make_code_chunk(
+                node,
+                _node_name(definition, source_bytes),
+                ChunkKind.function,
+                source_bytes,
+                record,
+            )
+        )
+    elif definition.type in _CLASS_NODE_TYPES:
+        out.append(
+            _make_code_chunk(
+                node,
+                _node_name(definition, source_bytes),
+                ChunkKind.klass,
+                source_bytes,
+                record,
+            )
+        )
+
+
+def _handle_template_declaration(
+    node: Node,
+    source_bytes: bytes,
+    record: FileRecord,
+    out: list[Chunk],
+) -> None:
+    for child in node.named_children:
+        if child.type in _FUNCTION_NODE_TYPES:
+            out.append(
+                _make_code_chunk(
+                    node,
+                    _node_name(child, source_bytes),
+                    ChunkKind.function,
+                    source_bytes,
+                    record,
+                )
+            )
+            return
+        if child.type in _CLASS_NODE_TYPES or (
+            child.type in {"struct_specifier", "class_specifier"}
+            and child.child_by_field_name("body") is not None
+        ):
+            out.append(
+                _make_code_chunk(
+                    node,
+                    _node_name(child, source_bytes),
+                    ChunkKind.klass,
+                    source_bytes,
+                    record,
+                )
+            )
+            return
+
+
+def _handle_go_type_declaration(
+    node: Node,
+    source_bytes: bytes,
+    record: FileRecord,
+    out: list[Chunk],
+) -> None:
+    for child in node.children:
+        if child.type == "type_spec":
+            name = _node_name(child, source_bytes)
+            out.append(_make_code_chunk(node, name, ChunkKind.klass, source_bytes, record))
+            return
 
 
 def _handle_lexical_declaration(
-    node: Node, source_bytes: bytes, record: FileRecord, out: list[Chunk]
+    node: Node,
+    source_bytes: bytes,
+    record: FileRecord,
+    out: list[Chunk],
 ) -> None:
-    """Extract arrow functions from ``const/let/var name = () => ...``."""
+    """Extract arrow/function expressions from ``const/let/var name = () => ...``."""
     for child in node.children:
         if child.type == _VARIABLE_DECLARATOR_TYPE:
             name = _node_name(child, source_bytes)
             for sub in child.children:
-                if sub.type == _ARROW_FUNCTION_TYPE:
+                if sub.type in _ARROW_FUNCTION_TYPES:
                     out.append(
                         _make_code_chunk(node, name, ChunkKind.function, source_bytes, record)
                     )
@@ -261,7 +413,10 @@ def _handle_lexical_declaration(
 
 
 def _handle_expression_statement(
-    node: Node, source_bytes: bytes, record: FileRecord, out: list[Chunk]
+    node: Node,
+    source_bytes: bytes,
+    record: FileRecord,
+    out: list[Chunk],
 ) -> None:
     """Extract arrow functions from expression statements."""
     for child in node.children:
@@ -271,12 +426,10 @@ def _handle_expression_statement(
             for sub in child.children:
                 if sub.type == "identifier" and name_node is None:
                     name_node = sub
-                if sub.type == _ARROW_FUNCTION_TYPE:
+                if sub.type in _ARROW_FUNCTION_TYPES:
                     has_arrow = True
             if has_arrow and name_node is not None:
-                name = source_bytes[name_node.start_byte : name_node.end_byte].decode(
-                    "utf-8", errors="replace"
-                )
+                name = _decode(name_node, source_bytes)
                 out.append(_make_code_chunk(node, name, ChunkKind.function, source_bytes, record))
 
 
@@ -309,16 +462,10 @@ _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+)", re.MULTILINE)
 
 
 def _markdown_chunks(text: str, record: FileRecord) -> list[Chunk]:
-    """Split Markdown text on ATX headings.
-
-    Sections longer than ``_CHUNK_WINDOW`` characters are further split with
-    ``_CHUNK_OVERLAP`` character overlap so that no context is lost at the
-    split boundary.
-    """
-    boundaries = [m for m in _HEADING_RE.finditer(text)]
+    """Split Markdown text on ATX headings."""
+    boundaries = list(_HEADING_RE.finditer(text))
 
     if not boundaries:
-        # No headings: whole document is one section.
         return _split_section(text, "document", 0, record)
 
     chunks: list[Chunk] = []
@@ -333,11 +480,7 @@ def _markdown_chunks(text: str, record: FileRecord) -> list[Chunk]:
 
 
 def _split_section(text: str, name: str, byte_offset: int, record: FileRecord) -> list[Chunk]:
-    """Return one or more :class:`Chunk` objects for a single section.
-
-    Sections within the window size are returned as-is. Larger sections are
-    split with overlap.
-    """
+    """Return one or more :class:`Chunk` objects for a single section."""
     if len(text) <= _CHUNK_WINDOW:
         if not text.strip():
             return []
@@ -353,7 +496,6 @@ def _split_section(text: str, name: str, byte_offset: int, record: FileRecord) -
             )
         ]
 
-    # Split with overlap.
     chunks: list[Chunk] = []
     pos = 0
     while pos < len(text):

@@ -178,7 +178,15 @@ const value = consume(() => 3);
         ("app.py", "python"),
         ("web/app.jsx", "javascript"),
         ("web/app.tsx", "typescript"),
-        ("main.go", None),
+        ("main.go", "go"),
+        ("lib.rs", "rust"),
+        ("App.java", "java"),
+        ("core.c", "c"),
+        ("engine.cpp", "cpp"),
+        ("Order.cs", "csharp"),
+        ("worker.rb", "ruby"),
+        ("auth.php", "php"),
+        ("main.zig", None),
     ],
 )
 def test_language_for_path(path: str, language: str | None) -> None:
@@ -186,7 +194,89 @@ def test_language_for_path(path: str, language: str | None) -> None:
 
 
 def test_extract_ast_symbols_returns_no_symbols_for_unsupported_language() -> None:
-    assert extract_ast_symbols("func main() {}", "go") == []
+    assert extract_ast_symbols("fn main() void {}", "zig") == []
+
+
+def test_extract_ast_symbols_across_systems_and_backend_languages() -> None:
+    assert [
+        (s.kind.value, s.name)
+        for s in extract_ast_symbols(
+            "package p\ntype Srv struct{}\nfunc (s *Srv) Start() {}\nfunc Run() {}\n", "go"
+        )
+    ] == [
+        ("class", "Srv"),
+        ("method", "Start"),
+        ("function", "Run"),
+    ]
+    assert [
+        (s.kind.value, s.name)
+        for s in extract_ast_symbols(
+            "struct User {}\nimpl User { fn login(&self) {} }\nfn helper() {}\n", "rust"
+        )
+    ] == [
+        ("class", "User"),
+        ("method", "login"),
+        ("function", "helper"),
+    ]
+    assert [
+        (s.kind.value, s.name)
+        for s in extract_ast_symbols("public class Svc { public void save() {} }\n", "java")
+    ] == [
+        ("class", "Svc"),
+        ("method", "save"),
+    ]
+    assert [
+        (s.kind.value, s.name)
+        for s in extract_ast_symbols(
+            "struct Pt { int x; };\nint *alloc_pt(void) { return 0; }\n", "c"
+        )
+    ] == [
+        ("class", "Pt"),
+        ("function", "alloc_pt"),
+    ]
+    assert [
+        (s.kind.value, s.name)
+        for s in extract_ast_symbols(
+            "namespace n { class Eng { public: void run() {} }; }\nvoid n::Eng::stop() {}\n", "cpp"
+        )
+    ] == [
+        ("class", "Eng"),
+        ("method", "run"),
+        ("method", "stop"),
+    ]
+    assert [
+        (s.kind.value, s.name)
+        for s in extract_ast_symbols("public class OrderSvc { public void Save() {} }\n", "c_sharp")
+    ] == [
+        ("class", "OrderSvc"),
+        ("method", "Save"),
+    ]
+    assert [
+        (s.kind.value, s.name)
+        for s in extract_ast_symbols(
+            "class Worker\n  def perform\n  end\nend\ndef boot\nend\n", "ruby"
+        )
+    ] == [
+        ("class", "Worker"),
+        ("method", "perform"),
+        ("function", "boot"),
+    ]
+    assert [
+        (s.kind.value, s.name)
+        for s in extract_ast_symbols(
+            "<?php\nclass Auth { public function verify() {} }\nfunction init_app() {}\n", "php"
+        )
+    ] == [
+        ("class", "Auth"),
+        ("method", "verify"),
+        ("function", "init_app"),
+    ]
+    assert [
+        (s.kind.value, s.name)
+        for s in extract_ast_symbols("export function Card() { return <div/>; }\n", "tsx")
+    ] == [
+        ("function", "Card"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -366,7 +456,7 @@ def test_match_ast_rules_use_case_sensitive_repository_path_globs() -> None:
 
 def test_apply_review_controls_counts_path_matched_unsupported_ast_files() -> None:
     files = [
-        SimpleNamespace(path="src/main.go", source_text="func main() {}", hunks=[]),
+        SimpleNamespace(path="src/main.zig", source_text="pub fn main() void {}", hunks=[]),
         SimpleNamespace(path="docs/readme.md", source_text="# Readme", hunks=[]),
     ]
 
@@ -375,4 +465,4 @@ def test_apply_review_controls_counts_path_matched_unsupported_ast_files() -> No
         ReviewSettings(ast_instructions=[_rule(path="src/**")]),
     )
 
-    assert result.unsupported_paths == ["src/main.go"]
+    assert result.unsupported_paths == ["src/main.zig"]
