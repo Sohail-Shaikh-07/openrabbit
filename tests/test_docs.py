@@ -545,3 +545,30 @@ def test_v1_10_release_notes_document_release_scope() -> None:
 
     assert "webhook and server mode" in archive
     assert "package version is `1.10.0`" in archive
+
+
+def test_v2_0_core_engine_plan_documents_release_scope() -> None:
+    plan = (ROOT / "docs" / "release-v2.0-plan.md").read_text(encoding="ascii").lower()
+    gap = (ROOT / "docs" / "pr-agent-gap-analysis.md").read_text(encoding="ascii")
+
+    for claim in (
+        "openrabbit v2.0 next-gen core engine plan",
+        "true concurrent langgraph fan-out",
+        "self-reflection critic",
+        "confidence score",
+        "12 languages",
+        "dependency graph",
+        "detection modes",
+        "op-166",
+        "op-175",
+        "op-234",
+        "macroscope",
+        "coderabbit",
+        "codeant ai",
+        "greptile",
+        "graphite",
+        "qwen2.5-coder:7b",
+    ):
+        assert claim in plan
+
+    assert "release-v2.0-plan.md" in gap
