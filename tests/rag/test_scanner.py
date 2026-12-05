@@ -167,13 +167,20 @@ def test_scan_results_are_deterministic(scaffold_repo: Path) -> None:
 
 def test_test_file_name_patterns_recognized(scaffold_repo: Path) -> None:
     _write(scaffold_repo, "src/foo_test.py", "x")
+    _write(scaffold_repo, "src/handler_test.go", "package src")
     _write(scaffold_repo, "src/feature.spec.ts", "x")
     _write(scaffold_repo, "src/feature.test.tsx", "x")
+    _write(scaffold_repo, "src/native.cpp", "int x;")
+    _write(scaffold_repo, "src/index.php", "<?php")
 
     by_path = {r.path.as_posix(): r for r in _scan(scaffold_repo)}
     assert by_path["src/foo_test.py"].kind is FileKind.tests
+    assert by_path["src/handler_test.go"].kind is FileKind.tests
     assert by_path["src/feature.spec.ts"].kind is FileKind.tests
     assert by_path["src/feature.test.tsx"].kind is FileKind.tests
+    assert by_path["src/feature.test.tsx"].language == "tsx"
+    assert by_path["src/native.cpp"].language == "cpp"
+    assert by_path["src/index.php"].language == "php"
 
 
 def test_ignore_matcher_skips_comments_and_blank_lines() -> None:

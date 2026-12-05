@@ -12,7 +12,21 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-AstLanguage = Literal["python", "javascript", "typescript"]
+AstLanguage = Literal[
+    "python",
+    "javascript",
+    "typescript",
+    "tsx",
+    "go",
+    "rust",
+    "java",
+    "c",
+    "cpp",
+    "csharp",
+    "c_sharp",
+    "ruby",
+    "php",
+]
 AstSymbolKind = Literal["function", "method", "class"]
 
 
@@ -35,7 +49,13 @@ class AstInstruction(BaseModel):
             raise ValueError("AST instruction text fields must be non-empty")
         return stripped
 
-    @field_validator("languages", "symbols")
+    @field_validator("languages")
+    @classmethod
+    def _normalise_languages(cls, values: list[str]) -> list[str]:
+        normalized = ["csharp" if item == "c_sharp" else item for item in values]
+        return list(dict.fromkeys(normalized))
+
+    @field_validator("symbols")
     @classmethod
     def _deduplicate_values(cls, values: list[str]) -> list[str]:
         return list(dict.fromkeys(values))

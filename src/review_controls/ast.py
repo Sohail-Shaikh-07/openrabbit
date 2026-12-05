@@ -1,4 +1,4 @@
-"""Tree-sitter symbol extraction for AST-scoped review instructions."""
+"""Tree-sitter symbol extraction for AST-scoped review instructions across 12 languages."""
 
 from __future__ import annotations
 
@@ -12,6 +12,23 @@ from tree_sitter import Node
 from tree_sitter_language_pack import get_parser
 
 from configs.schema import AstInstruction
+
+SUPPORTED_AST_LANGUAGES: frozenset[str] = frozenset(
+    {
+        "python",
+        "javascript",
+        "typescript",
+        "tsx",
+        "go",
+        "rust",
+        "java",
+        "c",
+        "cpp",
+        "csharp",
+        "ruby",
+        "php",
+    }
+)
 
 
 class AstSymbolKind(StrEnum):
@@ -47,31 +64,87 @@ class AstInstructionMatch:
     instructions: str
 
 
-_CLASS_NODES = {"class_definition", "class_declaration"}
+_CLASS_NODES: frozenset[str] = frozenset(
+    {
+        "class_definition",  # Python
+        "class_declaration",  # JS, TS, TSX, Java, C#, PHP
+        "interface_declaration",  # TS, TSX, Java, C#, PHP
+        "enum_declaration",  # TS, TSX, Java, C#, PHP
+        "record_declaration",  # Java, C#
+        "trait_declaration",  # PHP
+        "struct_declaration",  # C#
+        "struct_item",  # Rust
+        "enum_item",  # Rust
+        "trait_item",  # Rust
+        "class",  # Ruby (named AST node)
+    }
+)
+
+_METHOD_CONTEXT_NODES: frozenset[str] = _CLASS_NODES | frozenset(
+    {
+        "impl_item",
+        "struct_specifier",
+        "class_specifier",
+        "module",
+    }
+)
+
+_SUFFIX_TO_LANGUAGE: dict[str, str] = {
+    ".py": "python",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".ts": "typescript",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".tsx": "typescript",
+    ".go": "go",
+    ".rs": "rust",
+    ".java": "java",
+    ".c": "c",
+    ".h": "c",
+    ".cpp": "cpp",
+    ".cc": "cpp",
+    ".cxx": "cpp",
+    ".hpp": "cpp",
+    ".hh": "cpp",
+    ".hxx": "cpp",
+    ".cs": "csharp",
+    ".rb": "ruby",
+    ".php": "php",
+}
 
 
 def language_for_path(path: str) -> str | None:
-    """Return the supported Tree-sitter language for a file path."""
-    return {
-        ".py": "python",
-        ".js": "javascript",
-        ".jsx": "javascript",
-        ".ts": "typescript",
-        ".tsx": "typescript",
-    }.get(Path(path).suffix.lower())
+    """Return the supported Tree-sitter language identifier for a file path."""
+    return _SUFFIX_TO_LANGUAGE.get(Path(path).suffix.lower())
 
 
-def extract_ast_symbols(source: str, language: str) -> list[AstSymbol]:
+def _parser_language_for_path(path: str, language: str) -> str:
+    if Path(path).suffix.lower() == ".tsx":
+        return "tsx"
+    return "csharp" if language == "c_sharp" else language
+
+
+def extract_ast_symbols(
+    source: str,
+    language: str,
+    *,
+    parser_language: str | None = None,
+) -> list[AstSymbol]:
     """Extract supported named symbols from source in source order."""
-    if language not in {"python", "javascript", "typescript"}:
+    normalized = "csharp" if language == "c_sharp" else language
+    if normalized not in SUPPORTED_AST_LANGUAGES:
         return []
-    parser = get_parser(language)
+    grammar = parser_language or normalized
+    parser = get_parser(grammar)
     source_bytes = source.encode("utf-8")
     root = parser.parse(source_bytes).root_node
     if root.has_error:
         raise AstParseError
     symbols: list[AstSymbol] = []
-    _walk(root, source_bytes, language, symbols, inside_class=False)
+    _walk(root, source_bytes, normalized, symbols, inside_class=False)
     return symbols
 
 
@@ -101,13 +174,16 @@ def match_ast_instructions(
     if not source or language is None or not additions:
         return []
 
-    symbols = extract_ast_symbols(source, language)
+    parser_lang = _parser_language_for_path(path, language)
+    symbols = extract_ast_symbols(source, language, parser_language=parser_lang)
+    accepted_rule_langs = {language, parser_lang}
+
     matches: list[AstInstructionMatch] = []
     seen: set[tuple[int, str, AstSymbolKind, str, int, int]] = set()
     for rule_index, rule in enumerate(rules):
         if not _matches_repository_path(path, rule.path):
             continue
-        if rule.languages and language not in rule.languages:
+        if rule.languages and not (accepted_rule_langs & set(rule.languages)):
             continue
         for symbol in symbols:
             if symbol.kind.value not in rule.symbols:
@@ -138,11 +214,52 @@ def match_ast_instructions(
     return matches
 
 
+def _decode(node: Node, source_bytes: bytes) -> str:
+    return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
+
+
+def _extract_c_declarator_info(node: Node, source_bytes: bytes) -> tuple[str | None, bool]:
+    """Return ``(symbol_name, is_qualified_method)`` for a C/C++ function_definition."""
+    current: Node | None = node.child_by_field_name("declarator")
+    visited = 0
+    while current is not None and visited < 8:
+        visited += 1
+        if current.type in {"identifier", "field_identifier", "destructor_name"}:
+            return _decode(current, source_bytes), current.type in {
+                "field_identifier",
+                "destructor_name",
+            }
+        if current.type == "qualified_identifier":
+            name_part = current.child_by_field_name("name")
+            while name_part is not None and name_part.type == "qualified_identifier":
+                name_part = name_part.child_by_field_name("name")
+            return _decode(name_part or current, source_bytes), True
+        nxt = current.child_by_field_name("declarator")
+        if nxt is not None:
+            current = nxt
+            continue
+        break
+    return None, False
+
+
 def _node_name(node: Node, source_bytes: bytes) -> str:
     name = node.child_by_field_name("name")
-    if name is None:
-        return "<anonymous>"
-    return source_bytes[name.start_byte : name.end_byte].decode("utf-8", errors="replace")
+    if name is not None:
+        return _decode(name, source_bytes)
+    c_name, _ = _extract_c_declarator_info(node, source_bytes)
+    if c_name:
+        return c_name
+    for child in node.children:
+        if child.type in {
+            "identifier",
+            "property_identifier",
+            "type_identifier",
+            "field_identifier",
+            "constant",
+            "name",
+        }:
+            return _decode(child, source_bytes)
+    return "<anonymous>"
 
 
 def _is_callable_function_declarator(node: Node) -> bool:
@@ -172,12 +289,13 @@ def _append_symbol(
     language: str,
     kind: AstSymbolKind,
     source_bytes: bytes,
+    name_override: str | None = None,
 ) -> None:
     out.append(
         AstSymbol(
             language=language,
             kind=kind,
-            name=_node_name(node, source_bytes),
+            name=name_override or _node_name(node, source_bytes),
             start_line=node.start_point.row + 1,
             end_line=node.end_point.row + 1,
         )
@@ -192,11 +310,21 @@ def _walk(
     *,
     inside_class: bool,
 ) -> None:
-    stack: list[tuple[Node, bool]] = [(child, inside_class) for child in reversed(node.children)]
+    stack: list[tuple[Node, bool]] = [
+        (child, inside_class) for child in reversed(node.named_children)
+    ]
     while stack:
         current, current_inside_class = stack.pop()
-        child_inside_class = current_inside_class and current.type != "function_definition"
-        if current.type in _CLASS_NODES:
+        if not current.is_named:
+            continue
+        ctype = current.type
+        child_inside_class = current_inside_class and ctype not in {
+            "function_definition",
+            "function_declaration",
+            "function_item",
+        }
+
+        if ctype in _CLASS_NODES:
             _append_symbol(
                 out,
                 node=current,
@@ -205,15 +333,38 @@ def _walk(
                 source_bytes=source_bytes,
             )
             child_inside_class = True
-        elif current.type == "function_definition":
+        elif ctype in {"struct_specifier", "class_specifier"}:
+            if current.child_by_field_name("body") is not None:
+                _append_symbol(
+                    out,
+                    node=current,
+                    language=language,
+                    kind=AstSymbolKind.klass,
+                    source_bytes=source_bytes,
+                )
+                child_inside_class = True
+        elif ctype == "type_spec":
             _append_symbol(
                 out,
                 node=current,
                 language=language,
-                kind=AstSymbolKind.method if current_inside_class else AstSymbolKind.function,
+                kind=AstSymbolKind.klass,
                 source_bytes=source_bytes,
             )
-        elif current.type == "function_declaration":
+        elif ctype in _METHOD_CONTEXT_NODES:
+            child_inside_class = True
+        elif ctype == "function_definition":
+            c_name, is_qualified = _extract_c_declarator_info(current, source_bytes)
+            is_method = current_inside_class or is_qualified
+            _append_symbol(
+                out,
+                node=current,
+                language=language,
+                kind=AstSymbolKind.method if is_method else AstSymbolKind.function,
+                source_bytes=source_bytes,
+                name_override=c_name if language in {"c", "cpp"} and c_name else None,
+            )
+        elif ctype in {"function_declaration", "local_function_statement"}:
             _append_symbol(
                 out,
                 node=current,
@@ -221,7 +372,15 @@ def _walk(
                 kind=AstSymbolKind.function,
                 source_bytes=source_bytes,
             )
-        elif current.type == "method_definition":
+        elif ctype == "function_item":
+            _append_symbol(
+                out,
+                node=current,
+                language=language,
+                kind=AstSymbolKind.method if current_inside_class else AstSymbolKind.function,
+                source_bytes=source_bytes,
+            )
+        elif ctype == "method_definition":
             _append_symbol(
                 out,
                 node=current,
@@ -231,7 +390,23 @@ def _walk(
                 ),
                 source_bytes=source_bytes,
             )
-        elif current.type == "variable_declarator" and _is_callable_function_declarator(current):
+        elif ctype in {"method_declaration", "constructor_declaration"}:
+            _append_symbol(
+                out,
+                node=current,
+                language=language,
+                kind=AstSymbolKind.method,
+                source_bytes=source_bytes,
+            )
+        elif ctype in {"method", "singleton_method"}:
+            _append_symbol(
+                out,
+                node=current,
+                language=language,
+                kind=AstSymbolKind.method if current_inside_class else AstSymbolKind.function,
+                source_bytes=source_bytes,
+            )
+        elif ctype == "variable_declarator" and _is_callable_function_declarator(current):
             _append_symbol(
                 out,
                 node=current,
@@ -239,7 +414,7 @@ def _walk(
                 kind=AstSymbolKind.function,
                 source_bytes=source_bytes,
             )
-        stack.extend((child, child_inside_class) for child in reversed(current.children))
+        stack.extend((child, child_inside_class) for child in reversed(current.named_children))
 
 
 def _matches_repository_path(path: str, pattern: str) -> bool:

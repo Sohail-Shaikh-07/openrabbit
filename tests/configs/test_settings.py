@@ -357,7 +357,7 @@ def test_review_settings_normalise_ast_instructions() -> None:
         ast_instructions=[
             {
                 "path": " src/api/** ",
-                "languages": ["python"],
+                "languages": ["python", "go", "c_sharp", "csharp"],
                 "symbols": ["function", "method"],
                 "name_pattern": " *_task ",
                 "instructions": " Require authorization. ",
@@ -367,6 +367,7 @@ def test_review_settings_normalise_ast_instructions() -> None:
 
     rule = settings.ast_instructions[0]
     assert rule.path == "src/api/**"
+    assert rule.languages == ["python", "go", "csharp"]
     assert rule.name_pattern == "*_task"
     assert rule.instructions == "Require authorization."
 
@@ -377,7 +378,7 @@ def test_review_settings_normalise_ast_instructions() -> None:
         {"path": "", "symbols": ["function"], "instructions": "Rule"},
         {"path": "**", "symbols": [], "instructions": "Rule"},
         {"path": "**", "symbols": ["module"], "instructions": "Rule"},
-        {"path": "**", "languages": ["go"], "symbols": ["function"], "instructions": "Rule"},
+        {"path": "**", "languages": ["zig"], "symbols": ["function"], "instructions": "Rule"},
         {"path": "**", "symbols": ["function"], "instructions": ""},
     ],
 )

@@ -272,3 +272,85 @@ def test_chunker_preserves_record_metadata(tmp_path: Path) -> None:
     assert chunks
     assert all(chunk.metadata["rule_source"] == "repository_guideline" for chunk in chunks)
     assert all(chunk.metadata["scope_path"] == "services/api" for chunk in chunks)
+
+
+# ---------------------------------------------------------------------------
+# Multi-language AST chunking (OP-169: 12 languages)
+# ---------------------------------------------------------------------------
+
+
+def test_multi_language_ast_chunking_across_all_twelve_languages(tmp_path: Path) -> None:
+    cases = [
+        ("app.py", "python", "@dec\ndef run():\n    return 1\n", ChunkKind.function, "run"),
+        (
+            "app.js",
+            "javascript",
+            "export function run() { return 1; }\n",
+            ChunkKind.function,
+            "run",
+        ),
+        ("app.ts", "typescript", "export interface Repo { id: string }\n", ChunkKind.klass, "Repo"),
+        (
+            "Card.tsx",
+            "tsx",
+            "export function Card() { return <div/>; }\n",
+            ChunkKind.function,
+            "Card",
+        ),
+        (
+            "srv.go",
+            "go",
+            "package p\ntype Server struct{}\nfunc Run() {}\n",
+            ChunkKind.klass,
+            "Server",
+        ),
+        ("lib.rs", "rust", "struct User {}\nfn helper() {}\n", ChunkKind.klass, "User"),
+        (
+            "Svc.java",
+            "java",
+            "public class Svc { public void exec() {} }\n",
+            ChunkKind.klass,
+            "Svc",
+        ),
+        ("math.c", "c", "int add(int a, int b) { return a + b; }\n", ChunkKind.function, "add"),
+        (
+            "eng.cpp",
+            "cpp",
+            "namespace n { class Engine { public: void go() {} }; }\n",
+            ChunkKind.klass,
+            "Engine",
+        ),
+        (
+            "Svc.cs",
+            "csharp",
+            "namespace N.Sub;\npublic class Svc { public void Go() {} }\n",
+            ChunkKind.klass,
+            "Svc",
+        ),
+        (
+            "box.hpp",
+            "cpp",
+            "template <typename T> class Box { T val; };\n",
+            ChunkKind.klass,
+            "Box",
+        ),
+        (
+            "wk.rb",
+            "ruby",
+            "module M\n  class Worker\n    def run\n    end\n  end\nend\n",
+            ChunkKind.klass,
+            "Worker",
+        ),
+        (
+            "ctl.php",
+            "php",
+            "<?php\nclass AuthCtl { public function verify() {} }\n",
+            ChunkKind.klass,
+            "AuthCtl",
+        ),
+    ]
+    for filename, lang, source, expected_kind, expected_name in cases:
+        chunks = _chunk(tmp_path, filename, source, lang)
+        assert any(
+            c.kind is expected_kind and c.name == expected_name for c in chunks
+        ), f"Failed AST chunking for {lang} ({filename}): got {chunks}"

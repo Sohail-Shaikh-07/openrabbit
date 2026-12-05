@@ -259,7 +259,7 @@ async def test_prepare_review_controls_skips_ineligible_ast_sources() -> None:
                 _parsed_file("src/excluded.py"),
                 _parsed_file("src/generated/client.py"),
                 _parsed_file("src/binary.py", patch=False),
-                _parsed_file("src/main.go"),
+                _parsed_file("src/main.zig"),
                 _parsed_file("docs/notes.py"),
             ]
         ),
@@ -268,7 +268,7 @@ async def test_prepare_review_controls_skips_ineligible_ast_sources() -> None:
     )
 
     assert calls == []
-    assert result.unsupported_paths == ["src/main.go"]
+    assert result.unsupported_paths == ["src/main.zig"]
     assert {item.path: item.reason for item in result.skipped_paths} == {
         "src/excluded.py": "path_excluded",
         "src/generated/client.py": "generated",
