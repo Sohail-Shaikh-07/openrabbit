@@ -42,6 +42,11 @@ OpenRabbit v2.0 begins the Next-Gen Platform track (`v2.0` through `v2.6`), evol
 
 ## Validation Standard
 
+## Progress Notes
+
+- OP-166 adds the v2.0 Next-Gen Core Engine plan, updates architecture and roadmap specs, and establishes the v2.0 through v2.6 competitive parity schedule.
+- OP-167 replaces sequential agent edges in `CoordinatorGraph` with true concurrent `START -> agent_i -> merge` LangGraph fan-out, reducer-backed `ReviewState.agent_results` accumulation, duplicate-safe node naming, and optional `max_concurrency` semaphore control.
+
 Every task in `v2.0` through `v2.6` must pass:
 
 - `poetry run ruff check src tests`
