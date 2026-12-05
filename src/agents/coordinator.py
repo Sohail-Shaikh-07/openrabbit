@@ -31,11 +31,13 @@ from typing import Any
 from langgraph.graph import END, START, StateGraph
 
 from agents.base import BaseReviewAgent
+from agents.critic import SelfReflectionCritic, compute_confidence_assessment
 from agents.models import AgentResult, ReviewState
 
 logger = logging.getLogger(__name__)
 
 _MERGE_NODE = "merge"
+_CRITIC_NODE = "critic"
 
 
 class CoordinatorGraph:
@@ -56,11 +58,13 @@ class CoordinatorGraph:
         agents: list[BaseReviewAgent],
         *,
         max_concurrency: int | None = None,
+        critic: SelfReflectionCritic | None = None,
     ) -> None:
         if max_concurrency is not None and max_concurrency < 1:
             raise ValueError("max_concurrency must be at least 1 when provided")
         self._agents = list(agents)
         self._max_concurrency = max_concurrency
+        self._critic = critic or SelfReflectionCritic()
 
     @property
     def agents(self) -> tuple[BaseReviewAgent, ...]:
@@ -87,6 +91,7 @@ class CoordinatorGraph:
             builder.add_node(node_name, _make_agent_node(agent, semaphore=semaphore))
 
         builder.add_node(_MERGE_NODE, _merge_node)
+        builder.add_node(_CRITIC_NODE, _make_critic_node(self._critic))
 
         if agent_node_names:
             for node_name in agent_node_names:
@@ -95,7 +100,8 @@ class CoordinatorGraph:
         else:
             builder.add_edge(START, _MERGE_NODE)
 
-        builder.add_edge(_MERGE_NODE, END)
+        builder.add_edge(_MERGE_NODE, _CRITIC_NODE)
+        builder.add_edge(_CRITIC_NODE, END)
 
         return builder.compile()
 
@@ -142,3 +148,21 @@ def _merge_node(state: ReviewState) -> dict[str, Any]:
     """Synchronization barrier after all parallel agent nodes finish."""
     del state
     return {}
+
+
+def _make_critic_node(critic: SelfReflectionCritic) -> Any:
+    """Return a LangGraph node running self-reflection and confidence scoring."""
+
+    async def critic_node(state: ReviewState) -> dict[str, Any]:
+        report = await critic.verify(state)
+        confidence = compute_confidence_assessment(
+            report.verified_findings,
+            pr_payload=state.get("pr_payload"),
+            quality_results=state.get("quality_results"),
+        )
+        return {
+            "critic_report": report,
+            "confidence_score": confidence,
+        }
+
+    return critic_node

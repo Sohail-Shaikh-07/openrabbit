@@ -6,6 +6,7 @@ All notable changes to OpenRabbit are documented in this file.
 
 - Added the v2.0 Next-Gen Core Engine plan ([docs/release-v2.0-plan.md](docs/release-v2.0-plan.md)) and updated architecture and roadmap specifications for `OP-166` through `OP-234`.
 - Fixed `CoordinatorGraph` to execute review agents concurrently via true LangGraph `START` fan-out with reducer-backed `ReviewState.agent_results` accumulation and optional `max_concurrency` throttling.
+- Added `SelfReflectionCritic` and `0-5` PR `ConfidenceAssessment` scoring to verify multi-agent findings, boost corroborated cross-agent detections, suppress noise, and report merge risk in `openrabbit review`.
 
 ## v1.10.0 - 2026-12-05
 

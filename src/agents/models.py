@@ -150,5 +150,11 @@ class ReviewState(TypedDict, total=False):
     agent_results: Annotated[list[AgentResult], merge_agent_results]
     """Accumulated results from all review agents across parallel branches."""
 
+    critic_report: Any
+    """Structured :class:`~agents.critic.CriticReport` from self-reflection."""
+
+    confidence_score: Any
+    """Structured :class:`~agents.critic.ConfidenceAssessment` (0-5 score)."""
+
     error: str | None
     """Set to an error message if an unrecoverable failure occurred."""
