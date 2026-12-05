@@ -8,9 +8,9 @@ The core trade-off is privacy and ownership: source code is reviewed on your lap
 
 | Area | Current capability |
 | --- | --- |
-| CLI | `init`, `index`, `model-health`, `connector-health`, `review`, `describe`, `ask`, `improve`, `labels`, `changelog`, `docs`, `similar-issues`, `eval`, `start`, `install-model`, `--quiet`, `--verbose`, `--version` |
+| CLI | `init`, `index`, `model-health`, `connector-health`, `review`, `describe`, `ask`, `improve`, `labels`, `changelog`, `docs`, `similar-issues`, `eval`, `start`, `stop`, `server`, `install-model`, `--quiet`, `--verbose`, `--version` |
 | Configuration | Built-in defaults, `~/.openrabbit/config.yml`, repo `.openrabbit/config.yml`, `OPENRABBIT_...` environment overrides, Windows persistent env fallback for GitHub tokens |
-| GitHub | PAT auth, repository handles, PR metadata, linked issue context, commits, changed files, hunks, binary-file handling |
+| GitHub | PAT auth, repository handles, PR metadata, linked issue context, commits, changed files, hunks, binary-file handling, optional HMAC-verified webhook intake |
 | Model layer | Shared provider contract for Ollama, official OpenAI, and OpenAI-compatible chat completions endpoints |
 | Agents | Security, performance, architecture, bug, and test coverage agents |
 | Prompting | Changed-line evidence first, token-aware PR diff compression, low-risk large-file summaries, shared source budgets for RAG, connectors, memory, linked issues, and quality gates, strict JSON contract, no speculative findings |
@@ -272,7 +272,7 @@ Webhook configuration is disabled by default. It provides the fail-closed securi
 
 After setting `webhook.enabled: true`, configuring `repository.target`, and exporting the configured webhook secret and GitHub token, start the optional localhost server with `openrabbit server --workspace . --host 127.0.0.1 --port 8000`. `GET /health` reports readiness and `POST /webhooks/github` validates payload size, the `X-Hub-Signature-256` HMAC, the `X-GitHub-Event` allowlist, delivery metadata, JSON shape, and repository identity. Actionable pull request events and `/openrabbit` pull request comments return `202` with `dispatched: true` and run through the same background review handler and persistent command state used by polling. Ping, unrelated comments, and non-actionable actions return `dispatched: false` with a reason. Existing `openrabbit start` polling remains available and unchanged.
 
-Server mode stores a bounded delivery ledger at `.openrabbit/webhook-deliveries.sqlite3`. The first actionable delivery is atomically claimed, concurrent or completed duplicates return `202` with `dispatched: false`, and a failed or stale delivery can be redelivered with an incremented attempt count. Actionable events require `X-GitHub-Delivery`; reusing an ID with conflicting event metadata is rejected. Pull requests remain bound to the configured base repository when GitHub includes nested base metadata, while fork heads are allowed and their repository metadata is not persisted. The ledger keeps statuses, timestamps, repository and PR identifiers, operation names, attempt counts, and safe error types only. It never stores webhook bodies, secrets, prompts, tokens, or exception messages.
+Server mode stores a bounded delivery ledger at `.openrabbit/webhook-deliveries.sqlite3`. The first actionable delivery is atomically claimed, concurrent or completed duplicates return `202` with `dispatched: false`, and a failed or stale delivery can be redelivered with an incremented attempt count. Actionable events require `X-GitHub-Delivery`; reusing an ID with conflicting event metadata is rejected. Pull requests remain bound to the configured base repository when GitHub includes nested base metadata, while fork heads are allowed and their repository metadata is not persisted. The ledger keeps statuses, timestamps, repository and PR identifiers, operation names, attempt counts, and safe error types only. It never stores webhook bodies, secrets, prompts, tokens, or exception messages. See [docs/webhook-server-mode.md](docs/webhook-server-mode.md) for reverse-proxy TLS setup, GitHub webhook configuration, troubleshooting, and polling fallback guidance.
 
 For the official OpenAI API, use `provider: openai` and put the API model in `model_name`. You do not need `base_model` for API providers:
 
@@ -648,7 +648,17 @@ While `openrabbit start` is running, OpenRabbit also listens for new PR comments
 /openrabbit ignore
 ```
 
-Comment commands are only handled by the polling service. They are not active during one-off CLI commands. `summary` creates or updates the single OpenRabbit-managed PR summary comment, `configuration` posts a secret-safe runtime configuration snapshot, `pause` temporarily suppresses review activity, and `ignore` suppresses the PR until `/openrabbit resume` is received. Pause, ignore, the last contiguous comment cursor, successful out-of-order command IDs, and bounded failure attempts are stored locally under `.openrabbit/commands.json`. A failed command is retried on later PR updates without replaying newer commands that already succeeded. After three failed attempts, OpenRabbit logs and skips that command so later comments can continue.
+Comment commands are only handled by the polling service or optional webhook server. They are not active during one-off CLI commands. `summary` creates or updates the single OpenRabbit-managed PR summary comment, `configuration` posts a secret-safe runtime configuration snapshot, `pause` temporarily suppresses review activity, and `ignore` suppresses the PR until `/openrabbit resume` is received. Pause, ignore, the last contiguous comment cursor, successful out-of-order command IDs, and bounded failure attempts are stored locally under `.openrabbit/commands.json`. A failed command is retried on later PR updates without replaying newer commands that already succeeded. After three failed attempts, OpenRabbit logs and skips that command so later comments can continue.
+
+### `openrabbit server`
+
+Runs the optional FastAPI GitHub webhook server in the foreground when `webhook.enabled: true`, `repository.target`, `GITHUB_TOKEN`, and `GITHUB_WEBHOOK_SECRET` are configured.
+
+```bash
+openrabbit server --workspace . --host 127.0.0.1 --port 8000
+```
+
+See [docs/webhook-server-mode.md](docs/webhook-server-mode.md) for deployment architecture, reverse-proxy TLS configuration, delivery idempotency, troubleshooting, and when `openrabbit start` polling remains the better fit.
 
 ### `openrabbit install-model`
 
@@ -692,7 +702,7 @@ src/
   ranking/       Changed-line grounding, deduplication, scoring
   finetuning/    QLoRA training, evaluation, adapter packaging
   benchmarks/    Review quality benchmark runner, scorer, profiler
-  api/           Placeholder local API package
+  api/           FastAPI webhook server, shared dispatch, and delivery state
 tests/
 scripts/
   train.py        Run a QLoRA fine-tuning job

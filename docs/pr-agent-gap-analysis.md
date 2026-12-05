@@ -149,7 +149,7 @@ Recommended tasks:
 
 OpenRabbit is local-first, and it now includes a self-hosted GitHub Actions recipe. PR-Agent still has a more mature hosted app and webhook/server story.
 
-The v1.10 planning track now targets an optional self-hosted webhook/server mode. The plan keeps polling and GitHub Actions intact while adding signature-verified GitHub webhook delivery, shared command dispatch, local delivery state, and deployment docs.
+The v1.10 track ships an optional self-hosted webhook/server mode documented in [Webhook And Server Mode](webhook-server-mode.md). It keeps polling and GitHub Actions intact while adding signature-verified GitHub webhook delivery, shared command dispatch, local delivery state, and deployment docs.
 
 Recommended tasks:
 
