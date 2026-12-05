@@ -190,7 +190,7 @@ Recommended tasks:
 | P2 | Add layered config | Important for teams and repeated use |
 | P3 | Labels, changelog, docs, similar issues | Valuable after the core review loop is reliable |
 
-The v1.7 planning track is captured in [OpenRabbit v1.7 Context Precision Plan](release-v1.7-plan.md). The v1.8 planning track is captured in [OpenRabbit v1.8 Interactive PR Workflow Plan](release-v1.8-plan.md). The v1.9 planning track is captured in [OpenRabbit v1.9 Repository Maintenance Automation Plan](release-v1.9-plan.md), with user-facing recipes in [Repository Maintenance Automation](maintenance-automation.md). The next v1.10 planning track is captured in [OpenRabbit v1.10 Webhook And Server Mode Plan](release-v1.10-plan.md).
+The v1.7 planning track is captured in [OpenRabbit v1.7 Context Precision Plan](release-v1.7-plan.md). The v1.8 planning track is captured in [OpenRabbit v1.8 Interactive PR Workflow Plan](release-v1.8-plan.md). The v1.9 planning track is captured in [OpenRabbit v1.9 Repository Maintenance Automation Plan](release-v1.9-plan.md), with user-facing recipes in [Repository Maintenance Automation](maintenance-automation.md). The v1.10 track is captured in [OpenRabbit v1.10 Webhook And Server Mode Plan](release-v1.10-plan.md). The Next-Gen Platform roadmap (`v2.0` through `v2.6`, unifying Macroscope, CodeRabbit, CodeAnt AI, Greptile, Graphite, and Qodo Merge capabilities) is captured in [OpenRabbit v2.0 Next-Gen Core Engine Plan](release-v2.0-plan.md).
 
 ## OpenRabbit Differentiators To Preserve
 

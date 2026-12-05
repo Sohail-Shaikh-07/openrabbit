@@ -4,6 +4,8 @@ All notable changes to OpenRabbit are documented in this file.
 
 ## Unreleased
 
+- Added the v2.0 Next-Gen Core Engine plan ([docs/release-v2.0-plan.md](docs/release-v2.0-plan.md)) and updated architecture and roadmap specifications for `OP-166` through `OP-234`.
+
 ## v1.10.0 - 2026-12-05
 
 OpenRabbit v1.10.0 ships Webhook and Server Mode: optional self-hosted FastAPI GitHub webhook delivery, fail-closed HMAC-SHA256 signature verification, shared PR and command dispatch, an idempotent workspace-local SQLite delivery ledger, release-blocking security regressions, deployment documentation, and daemon/command reliability fixes.
