@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Any, TypedDict
+from typing import Annotated, Any, TypedDict
 
 # ---------------------------------------------------------------------------
 # Severity
@@ -119,6 +119,14 @@ class AgentResult:
 # ---------------------------------------------------------------------------
 
 
+def merge_agent_results(
+    existing: list[AgentResult] | None,
+    updates: list[AgentResult] | None,
+) -> list[AgentResult]:
+    """Combine concurrent LangGraph agent updates without mutating inputs."""
+    return [*(existing or []), *(updates or [])]
+
+
 class ReviewState(TypedDict, total=False):
     """LangGraph shared state object threaded through all nodes.
 
@@ -139,8 +147,8 @@ class ReviewState(TypedDict, total=False):
     quality_results: Any
     """Structured local quality-gate results for this repository checkout."""
 
-    agent_results: list[AgentResult]
-    """Accumulated results from all review agents."""
+    agent_results: Annotated[list[AgentResult], merge_agent_results]
+    """Accumulated results from all review agents across parallel branches."""
 
     error: str | None
     """Set to an error message if an unrecoverable failure occurred."""

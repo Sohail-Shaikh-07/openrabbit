@@ -189,3 +189,134 @@ async def test_coordinator_continues_when_agent_raises() -> None:
     # Failing agent should contribute an empty result, not crash the graph.
     assert "agent_results" in result
     assert result["agent_results"][0].findings == []
+
+
+@pytest.mark.asyncio
+async def test_coordinator_executes_agents_in_parallel_and_preserves_order() -> None:
+    import asyncio
+    import time
+
+    from agents.base import BaseReviewAgent
+
+    active = 0
+    peak_active = 0
+
+    classTimedAgents: list[BaseReviewAgent] = []
+
+    def _make_timed_agent(label: str, delay: float) -> BaseReviewAgent:
+        class TimedAgent(BaseReviewAgent):
+            name = label
+
+            async def run(self, state: ReviewState) -> AgentResult:
+                nonlocal active, peak_active
+                active += 1
+                peak_active = max(peak_active, active)
+                try:
+                    await asyncio.sleep(delay)
+                finally:
+                    active -= 1
+                return AgentResult(
+                    agent=self.name,
+                    findings=[],
+                    confidence=0.85,
+                    execution_time=delay,
+                )
+
+        return TimedAgent()
+
+    classTimedAgents = [
+        _make_timed_agent("security", 0.12),
+        _make_timed_agent("performance", 0.08),
+        _make_timed_agent("bug_detection", 0.10),
+        _make_timed_agent("architecture", 0.09),
+    ]
+
+    graph = CoordinatorGraph(agents=classTimedAgents)
+    compiled = graph.compile()
+
+    started = time.monotonic()
+    result = await compiled.ainvoke(
+        {
+            "pr_payload": MagicMock(files=[]),
+            "retrieval_result": MagicMock(),
+            "agent_results": [],
+            "error": None,
+        }
+    )
+    elapsed = time.monotonic() - started
+
+    assert peak_active >= 2
+    assert elapsed < 0.32
+    assert [item.agent for item in result["agent_results"]] == [
+        "security",
+        "performance",
+        "bug_detection",
+        "architecture",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_coordinator_respects_max_concurrency_and_duplicate_agent_names() -> None:
+    import asyncio
+
+    from agents.base import BaseReviewAgent
+
+    active = 0
+    peak_active = 0
+
+    class CustomCheckAgent(BaseReviewAgent):
+        name = "custom_check"
+
+        async def run(self, state: ReviewState) -> AgentResult:
+            nonlocal active, peak_active
+            active += 1
+            peak_active = max(peak_active, active)
+            try:
+                await asyncio.sleep(0.05)
+            finally:
+                active -= 1
+            return AgentResult(
+                agent=self.name,
+                findings=[],
+                confidence=1.0,
+                execution_time=0.05,
+            )
+
+    graph = CoordinatorGraph(
+        agents=[CustomCheckAgent(), CustomCheckAgent(), CustomCheckAgent()],
+        max_concurrency=2,
+    )
+    assert len(graph.agents) == 3
+    assert graph.max_concurrency == 2
+
+    result = await graph.compile().ainvoke({"agent_results": []})
+    assert peak_active <= 2
+    assert len(result["agent_results"]) == 3
+
+
+def test_coordinator_rejects_invalid_max_concurrency() -> None:
+    with pytest.raises(ValueError, match="max_concurrency"):
+        CoordinatorGraph(agents=[], max_concurrency=0)
+
+
+@pytest.mark.asyncio
+async def test_coordinator_preserves_registration_order_past_ten_agents() -> None:
+    from agents.base import BaseReviewAgent
+
+    def _make_indexed_agent(idx: int) -> BaseReviewAgent:
+        class IndexedAgent(BaseReviewAgent):
+            name = f"a{idx}"
+
+            async def run(self, state: ReviewState) -> AgentResult:
+                return AgentResult(
+                    agent=self.name,
+                    findings=[],
+                    confidence=1.0,
+                    execution_time=0.0,
+                )
+
+        return IndexedAgent()
+
+    agents = [_make_indexed_agent(idx) for idx in range(12)]
+    result = await CoordinatorGraph(agents=agents).compile().ainvoke({"agent_results": []})
+    assert [item.agent for item in result["agent_results"]] == [f"a{idx}" for idx in range(12)]

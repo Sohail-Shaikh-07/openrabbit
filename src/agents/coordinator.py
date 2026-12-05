@@ -3,10 +3,11 @@
 The coordinator builds a :class:`langgraph.graph.StateGraph` that:
 
 1. Accepts the initial :class:`~agents.models.ReviewState`.
-2. Fans out to every registered review agent in parallel.
-3. Merges their :class:`~agents.models.AgentResult` objects into the state.
+2. Fans out from ``START`` to every registered review agent concurrently.
+3. Synchronizes at the merge barrier and returns accumulated
+   :class:`~agents.models.AgentResult` objects in registration order.
 
-Each agent runs in its own node. If an agent raises an exception its
+Each agent runs in its own parallel node. If an agent raises an exception its
 contribution is an empty :class:`~agents.models.AgentResult` so the review
 still completes.
 
@@ -22,11 +23,12 @@ Usage::
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any
 
-from langgraph.graph import END, StateGraph
+from langgraph.graph import END, START, StateGraph
 
 from agents.base import BaseReviewAgent
 from agents.models import AgentResult, ReviewState
@@ -37,38 +39,61 @@ _MERGE_NODE = "merge"
 
 
 class CoordinatorGraph:
-    """Builds and compiles the LangGraph review graph.
+    """Builds and compiles the parallel LangGraph review graph.
 
     Parameters
     ----------
     agents:
         List of :class:`~agents.base.BaseReviewAgent` instances to run in
-        parallel. Each agent becomes its own LangGraph node.
+        parallel. Each agent becomes its own LangGraph branch from ``START``.
+    max_concurrency:
+        Optional positive cap on simultaneously active agent coroutines.
+        ``None`` (default) allows all registered agents to run concurrently.
     """
 
-    def __init__(self, agents: list[BaseReviewAgent]) -> None:
-        self._agents = agents
+    def __init__(
+        self,
+        agents: list[BaseReviewAgent],
+        *,
+        max_concurrency: int | None = None,
+    ) -> None:
+        if max_concurrency is not None and max_concurrency < 1:
+            raise ValueError("max_concurrency must be at least 1 when provided")
+        self._agents = list(agents)
+        self._max_concurrency = max_concurrency
+
+    @property
+    def agents(self) -> tuple[BaseReviewAgent, ...]:
+        """Return registered review agents in deterministic registration order."""
+        return tuple(self._agents)
+
+    @property
+    def max_concurrency(self) -> int | None:
+        """Return optional concurrency limit for parallel agent execution."""
+        return self._max_concurrency
 
     def compile(self) -> Any:
         """Build and return a compiled LangGraph application."""
         builder = StateGraph(ReviewState)
+        semaphore = (
+            asyncio.Semaphore(self._max_concurrency) if self._max_concurrency is not None else None
+        )
 
         agent_node_names: list[str] = []
-        for agent in self._agents:
-            node_name = f"agent_{agent.name}"
+        index_width = len(str(max(len(self._agents) - 1, 0)))
+        for index, agent in enumerate(self._agents):
+            node_name = f"agent_{index:0{index_width}d}_{agent.name}"
             agent_node_names.append(node_name)
-            builder.add_node(node_name, _make_agent_node(agent))
+            builder.add_node(node_name, _make_agent_node(agent, semaphore=semaphore))
 
         builder.add_node(_MERGE_NODE, _merge_node)
 
         if agent_node_names:
-            # Fan out from START to each agent node.
-            builder.set_entry_point(agent_node_names[0])
-            for i, name in enumerate(agent_node_names[:-1]):
-                builder.add_edge(name, agent_node_names[i + 1])
-            builder.add_edge(agent_node_names[-1], _MERGE_NODE)
+            for node_name in agent_node_names:
+                builder.add_edge(START, node_name)
+                builder.add_edge(node_name, _MERGE_NODE)
         else:
-            builder.set_entry_point(_MERGE_NODE)
+            builder.add_edge(START, _MERGE_NODE)
 
         builder.add_edge(_MERGE_NODE, END)
 
@@ -80,17 +105,25 @@ class CoordinatorGraph:
 # ---------------------------------------------------------------------------
 
 
-def _make_agent_node(agent: BaseReviewAgent) -> Any:
+def _make_agent_node(
+    agent: BaseReviewAgent,
+    *,
+    semaphore: asyncio.Semaphore | None = None,
+) -> Any:
     """Return a LangGraph node function for *agent*.
 
-    Each node appends one :class:`~agents.models.AgentResult` to
-    ``agent_results`` in the shared state.
+    Each node emits a single-element ``agent_results`` list combined by the
+    reducer on :class:`~agents.models.ReviewState`.
     """
 
     async def node(state: ReviewState) -> dict[str, Any]:
         started = time.monotonic()
         try:
-            result = await agent.run(state)
+            if semaphore is None:
+                result = await agent.run(state)
+            else:
+                async with semaphore:
+                    result = await agent.run(state)
         except Exception:
             logger.exception("Agent %r raised an unexpected error", agent.name)
             result = AgentResult(
@@ -99,13 +132,13 @@ def _make_agent_node(agent: BaseReviewAgent) -> Any:
                 confidence=0.0,
                 execution_time=time.monotonic() - started,
             )
-        existing: list[AgentResult] = list(state.get("agent_results") or [])
-        return {"agent_results": [*existing, result]}
+        return {"agent_results": [result]}
 
     node.__name__ = f"agent_{agent.name}"
     return node
 
 
 def _merge_node(state: ReviewState) -> dict[str, Any]:
-    """Pass-through: results were already collected by agent nodes."""
-    return {"agent_results": list(state.get("agent_results") or [])}
+    """Synchronization barrier after all parallel agent nodes finish."""
+    del state
+    return {}
