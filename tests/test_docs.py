@@ -524,3 +524,24 @@ def test_webhook_server_mode_guide_documents_deployment_and_boundaries() -> None
     assert "[docs/webhook-server-mode.md](docs/webhook-server-mode.md)" in readme
     assert "### `openrabbit server`" in readme
     assert "webhook-server-mode.md" in gap
+
+
+def test_v1_10_release_notes_document_release_scope() -> None:
+    notes = (ROOT / "docs" / "release-v1.10.0.md").read_text(encoding="ascii").lower()
+    archive = (ROOT / "changelog" / "v1.10.0.txt").read_text(encoding="ascii").lower()
+
+    for claim in (
+        "openrabbit v1.10.0",
+        "webhook and server mode",
+        "openrabbit server",
+        "/webhooks/github",
+        "github_webhook_secret",
+        ".openrabbit/webhook-deliveries.sqlite3",
+        "webhook-server-mode.md",
+        "package version is `1.10.0`",
+        "`v1.10.0` tag matches the package version",
+    ):
+        assert claim in notes
+
+    assert "webhook and server mode" in archive
+    assert "package version is `1.10.0`" in archive

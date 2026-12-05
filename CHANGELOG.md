@@ -4,15 +4,39 @@ All notable changes to OpenRabbit are documented in this file.
 
 ## Unreleased
 
+## v1.10.0 - 2026-12-05
+
+OpenRabbit v1.10.0 ships Webhook and Server Mode: optional self-hosted FastAPI GitHub webhook delivery, fail-closed HMAC-SHA256 signature verification, shared PR and command dispatch, an idempotent workspace-local SQLite delivery ledger, release-blocking security regressions, deployment documentation, and daemon/command reliability fixes.
+
+### Webhook And Server Mode
+
 - Added the v1.10 Webhook and Server Mode plan for optional self-hosted GitHub webhook delivery, signature verification, FastAPI server entrypoint work, shared command dispatch, delivery idempotency, security regressions, deployment docs, and release work.
 - Added disabled-by-default webhook security configuration with environment-only secrets, event allowlists, payload bounds, and fail-closed GitHub HMAC-SHA256 signature verification.
 - Added an optional localhost-default FastAPI webhook server with health checks, bounded signature-protected GitHub intake, and an `openrabbit server` command while preserving polling mode.
 - Routed actionable pull request and `/openrabbit` comment webhooks through the existing polling review handler, persistent command state, review controls, and bounded command retries.
 - Added a bounded workspace-local webhook delivery ledger with atomic idempotency claims, duplicate suppression, failed and stale delivery retries, conflict detection, and secret-free processing metadata.
-- Added release-blocking webhook security regressions for fail-closed request ordering, configured base-repository validation, fork-head privacy, canonical comment dispatch, replay safety, and polling isolation.
-- Added [docs/webhook-server-mode.md](docs/webhook-server-mode.md) and CLI documentation for self-hosted GitHub webhook setup, TLS reverse-proxy exposure, secret and permission boundaries, delivery idempotency, troubleshooting, and polling fallback.
+
+### Reliability And Daemon Fixes
+
 - Fixed Windows daemon liveness detection so `openrabbit stop` terminates a live foreground process instead of removing its metadata as stale.
 - Fixed PR comment cursor advancement so failed commands retry without replaying newer successful commands, with a three-attempt bound for unrecoverable failures.
+
+### Documentation
+
+- Added [docs/webhook-server-mode.md](docs/webhook-server-mode.md) and CLI documentation for self-hosted GitHub webhook setup, TLS reverse-proxy exposure, secret and permission boundaries, delivery idempotency, troubleshooting, and polling fallback.
+
+### Security And Regression Coverage
+
+- Added release-blocking webhook security regressions for fail-closed request ordering, configured base-repository validation, fork-head privacy, canonical comment dispatch, replay safety, and polling isolation.
+
+### Release Notes
+
+- Package version is `1.10.0`.
+- Python support remains `>=3.12,<3.14`.
+- The default model provider remains Ollama.
+- Existing `.openrabbit/config.yml` files continue to work.
+- Webhook mode remains disabled by default until `webhook.enabled: true`, `repository.target`, and the configured secret environment variable are explicitly provided.
+- `openrabbit start` polling and GitHub Actions workflows remain fully supported alongside `openrabbit server`.
 
 ## v1.9.0 - 2026-08-01
 

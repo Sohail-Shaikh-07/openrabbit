@@ -33,7 +33,7 @@ OpenRabbit v1.10 focuses on optional self-hosted GitHub webhook and server mode 
 - OP-145 adds a workspace-local SQLite delivery ledger with atomic claims, completed and in-progress duplicate suppression, safe failed or stale delivery retries, metadata conflict rejection, bounded retention, and secret-free status inspection.
 - OP-146 adds fail-closed security regressions for signature and request validation ordering, configured base-repository checks with fork-head compatibility, canonical issue-comment fetches, replay state privacy, and polling isolation.
 - OP-147 adds [docs/webhook-server-mode.md](webhook-server-mode.md) and links `README.md` plus gap analysis docs with local and self-hosted webhook setup, reverse-proxy TLS guidance, GitHub secret and token permissions, delivery-ledger behavior, operational troubleshooting, and polling fallback guidance.
-- OP-148 should bump the package to `1.10.0` and add release notes, changelog archive, release artifact checks, and release-readiness validation.
+- OP-148 bumps the package to `1.10.0`, publishes [docs/release-v1.10.0.md](release-v1.10.0.md) and `changelog/v1.10.0.txt`, and validates release artifacts plus live local Ollama webhook and CLI smoke checks.
 
 ## Scope Notes
 
