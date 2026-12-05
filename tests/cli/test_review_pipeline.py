@@ -109,6 +109,9 @@ async def test_run_agent_review_returns_ranked_findings() -> None:
     assert len(result.ranked_findings) == 1
     assert result.ranked_findings[0].finding.title == "Missing None guard"
     assert result.ranked_findings[0].score == pytest.approx(2.7)
+    assert result.confidence_score is not None
+    assert result.confidence_score.score == 2
+    assert result.confidence_score.merge_risk == "high"
 
 
 @pytest.mark.asyncio

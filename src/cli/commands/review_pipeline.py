@@ -7,6 +7,12 @@ from typing import Any
 
 from agents.base import BaseReviewAgent
 from agents.coordinator import CoordinatorGraph
+from agents.critic import (
+    ConfidenceAssessment,
+    CriticReport,
+    SelfReflectionCritic,
+    compute_confidence_assessment,
+)
 from agents.factory import build_review_agents
 from agents.models import AgentResult, ReviewState
 from configs.settings import Settings
@@ -23,10 +29,18 @@ class ReviewPipelineResult:
     ranked_findings: list[RankedFinding]
     dropped_findings_count: int = 0
     skipped_paths: list[dict[str, str]] | None = None
+    critic_report: CriticReport | None = None
+    confidence_score: ConfidenceAssessment | None = None
 
     @property
     def skipped_paths_count(self) -> int:
         return len(self.skipped_paths or [])
+
+    @property
+    def critic_dropped_count(self) -> int:
+        if self.critic_report is None:
+            return 0
+        return len(self.critic_report.rejected_findings)
 
 
 async def run_agent_review(
@@ -40,8 +54,9 @@ async def run_agent_review(
     controls_result: ReviewControlResult | None = None,
     env: dict[str, str] | None = None,
     ranker: CommentRanker | None = None,
+    critic: SelfReflectionCritic | None = None,
 ) -> ReviewPipelineResult:
-    """Run configured review agents for *pr_payload* and rank their findings."""
+    """Run configured review agents for *pr_payload*, verify via critic, and rank."""
     if agents is None:
         if settings is None:
             raise ValueError("settings are required when agents are not provided")
@@ -64,11 +79,19 @@ async def run_agent_review(
         "agent_results": [],
         "error": None,
     }
-    compiled = CoordinatorGraph(agents=agents).compile()
+    compiled = CoordinatorGraph(agents=agents, critic=critic).compile()
     result = await compiled.ainvoke(state)
     agent_results = list(result.get("agent_results") or [])
-    all_findings = [finding for agent_result in agent_results for finding in agent_result.findings]
-    grounding = filter_grounded_findings(all_findings, effective_payload)
+    critic_report = result.get("critic_report")
+    if isinstance(critic_report, CriticReport):
+        candidate_findings = critic_report.verified_findings
+    else:
+        critic_report = None
+        candidate_findings = [
+            finding for agent_result in agent_results for finding in agent_result.findings
+        ]
+
+    grounding = filter_grounded_findings(candidate_findings, effective_payload)
     grounded_result = AgentResult(
         agent="grounded",
         findings=grounding.kept,
@@ -76,9 +99,16 @@ async def run_agent_review(
         execution_time=0.0,
     )
     ranked = (ranker or CommentRanker()).rank([grounded_result])
+    confidence = compute_confidence_assessment(
+        [rf.finding for rf in ranked],
+        pr_payload=effective_payload,
+        quality_results=quality_results,
+    )
     return ReviewPipelineResult(
         agent_results=agent_results,
         ranked_findings=ranked,
         dropped_findings_count=len(grounding.dropped),
         skipped_paths=skipped_paths,
+        critic_report=critic_report,
+        confidence_score=confidence,
     )

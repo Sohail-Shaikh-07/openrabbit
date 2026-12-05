@@ -13,6 +13,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, TextIO
 
+from agents.critic import compute_confidence_assessment
 from cli.commands.history import load_pr_history
 from cli.commands.review_context import (
     filter_model_review_context,
@@ -118,6 +119,7 @@ async def run_review(
     binary_count = sum(1 for f in original_payload.files if f.is_binary)
     ranked: list[RankedFinding] = []
     dropped_findings_count = 0
+    critic_dropped_count = 0
     retrieval_result: Any | None = None
     memory_enabled = settings.memory.enabled
     memory_comparison: FindingComparison | None = None
@@ -202,6 +204,7 @@ async def run_review(
             )
         ranked = pipeline_result.ranked_findings
         dropped_findings_count = pipeline_result.dropped_findings_count
+        critic_dropped_count = pipeline_result.critic_dropped_count
         if agent_runner is not None:
             ranked, skipped_findings = _exclude_skipped_ranked(
                 ranked,
@@ -287,6 +290,11 @@ async def run_review(
         quality_results=model_quality_results,
         command="review",
     )
+    final_confidence = compute_confidence_assessment(
+        [rf.finding for rf in ranked],
+        pr_payload=payload,
+        quality_results=quality_results,
+    )
     return {
         "repo": handle.full_name,
         "number": payload.number,
@@ -302,6 +310,8 @@ async def run_review(
         "findings_count": len(ranked),
         "published_findings_count": 0 if dry_run else len(publish_ranked),
         "dropped_findings_count": dropped_findings_count,
+        "critic_dropped_count": critic_dropped_count,
+        "confidence_score": final_confidence.as_dict(),
         "skipped_paths_count": len(skipped_paths),
         "skipped_paths": skipped_paths,
         "ast_instruction_count": len(controls_result.ast_matches),
@@ -350,6 +360,13 @@ def render_summary(summary: dict[str, object], out: TextIO) -> None:
     raw_findings = summary.get("findings")
     findings = raw_findings if isinstance(raw_findings, list) else []
     print(f"  Findings:     {len(findings)}", file=out)
+    raw_confidence = summary.get("confidence_score")
+    if isinstance(raw_confidence, dict):
+        display = raw_confidence.get("display")
+        label = raw_confidence.get("label")
+        risk = raw_confidence.get("merge_risk")
+        if isinstance(display, str) and isinstance(label, str) and isinstance(risk, str):
+            print(f"  Confidence:   {display} ({label} | risk: {risk})", file=out)
     dropped = summary.get("dropped_findings_count")
     if isinstance(dropped, int) and dropped > 0:
         print(f"  Dropped:      {dropped} ungrounded", file=out)

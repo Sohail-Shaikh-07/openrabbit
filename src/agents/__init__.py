@@ -11,6 +11,13 @@ from agents.architecture import ArchitectureAgent
 from agents.base import BaseReviewAgent
 from agents.bugs import BugDetectionAgent
 from agents.coordinator import CoordinatorGraph
+from agents.critic import (
+    ConfidenceAssessment,
+    CriticRejectedFinding,
+    CriticReport,
+    SelfReflectionCritic,
+    compute_confidence_assessment,
+)
 from agents.factory import (
     MissingModelAPIKeyError,
     MissingModelBaseURLError,
@@ -29,7 +36,10 @@ __all__ = [
     "ArchitectureAgent",
     "BaseReviewAgent",
     "BugDetectionAgent",
+    "ConfidenceAssessment",
     "CoordinatorGraph",
+    "CriticRejectedFinding",
+    "CriticReport",
     "Finding",
     "LLMClient",
     "MissingModelAPIKeyError",
@@ -40,9 +50,11 @@ __all__ = [
     "PerformanceAgent",
     "ReviewState",
     "SecurityAgent",
+    "SelfReflectionCritic",
     "Severity",
     "TestCoverageAgent",
     "UnsupportedModelProviderError",
     "build_llm_client",
     "build_review_agents",
+    "compute_confidence_assessment",
 ]

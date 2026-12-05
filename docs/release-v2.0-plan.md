@@ -46,6 +46,7 @@ OpenRabbit v2.0 begins the Next-Gen Platform track (`v2.0` through `v2.6`), evol
 
 - OP-166 adds the v2.0 Next-Gen Core Engine plan, updates architecture and roadmap specs, and establishes the v2.0 through v2.6 competitive parity schedule.
 - OP-167 replaces sequential agent edges in `CoordinatorGraph` with true concurrent `START -> agent_i -> merge` LangGraph fan-out, reducer-backed `ReviewState.agent_results` accumulation, duplicate-safe node naming, and optional `max_concurrency` semaphore control.
+- OP-168 adds `SelfReflectionCritic` (speculation/evidence filtering, learning-based suppression, multi-agent corroboration and domain-authority deduplication, plus optional LLM batch self-reflection) and `ConfidenceAssessment` (`0/5` through `5/5` PR merge confidence and `minimal`-to-`critical` merge risk) wired into `CoordinatorGraph`, `ReviewPipelineResult`, and `openrabbit review` output.
 
 Every task in `v2.0` through `v2.6` must pass:
 
