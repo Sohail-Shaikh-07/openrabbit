@@ -494,3 +494,33 @@ def test_v1_9_release_notes_document_release_scope() -> None:
 
     assert "repository maintenance automation" in archive
     assert "package version is `1.9.0`" in archive
+
+
+def test_webhook_server_mode_guide_documents_deployment_and_boundaries() -> None:
+    guide = (ROOT / "docs" / "webhook-server-mode.md").read_text(encoding="ascii").lower()
+    readme = (ROOT / "README.md").read_text(encoding="ascii")
+    gap = (ROOT / "docs" / "pr-agent-gap-analysis.md").read_text(encoding="ascii")
+
+    for claim in (
+        "webhook and server mode",
+        "openrabbit server --workspace . --host 127.0.0.1 --port 8000",
+        "github_webhook_secret",
+        "x-hub-signature-256",
+        "x-github-delivery",
+        "/webhooks/github",
+        "/health",
+        ".openrabbit/webhook-deliveries.sqlite3",
+        "reverse proxy",
+        "pull_request",
+        "issue_comment",
+        "401 unauthorized",
+        "409 conflict",
+        "413 content too large",
+        "openrabbit start",
+        "troubleshooting",
+    ):
+        assert claim in guide
+
+    assert "[docs/webhook-server-mode.md](docs/webhook-server-mode.md)" in readme
+    assert "### `openrabbit server`" in readme
+    assert "webhook-server-mode.md" in gap
