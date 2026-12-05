@@ -41,6 +41,10 @@ _BUILTIN_IGNORES: tuple[str, ...] = (
     "node_modules/**",
     ".openrabbit/state.json",
     ".openrabbit/state.json.tmp",
+    ".openrabbit/*.db",
+    ".openrabbit/*.db-*",
+    ".openrabbit/*.sqlite",
+    ".openrabbit/*.sqlite-*",
     ".openrabbit/models/**",
     "**/*.pyc",
 )

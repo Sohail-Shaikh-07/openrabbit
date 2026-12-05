@@ -28,10 +28,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from rag.chunker import Chunk, Chunker, ChunkKind
+from rag.code_graph import CodeGraph, CodeGraphStore
 from rag.embeddings import EmbeddedChunk, EmbeddingEngine
 from rag.scanner import FileKind, RepositoryScanner
 from rag.vector_store import (
@@ -69,6 +70,8 @@ class IndexResult:
 
     files_scanned: int
     chunks_indexed: int
+    symbols_indexed: int = 0
+    imports_indexed: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -81,6 +84,9 @@ async def run_index(
     store: VectorStore,
     engine: EmbeddingEngine,
     batch_size: int = _EMBED_BATCH_SIZE,
+    *,
+    build_graph: bool = True,
+    graph_db_path: Path | None = None,
 ) -> IndexResult:
     """Scan, chunk, embed, and store *repo_root* into Qdrant.
 
@@ -105,19 +111,38 @@ async def run_index(
 
     scanner = RepositoryScanner()
     chunker = Chunker()
+    records = list(scanner.scan(repo_root))
+
+    graph: CodeGraph | None = None
+    symbols_indexed = 0
+    imports_indexed = 0
+    if build_graph:
+        graph_store = (
+            CodeGraphStore(graph_db_path)
+            if graph_db_path is not None
+            else CodeGraphStore.for_repository(repo_root)
+        )
+        sync_result = graph_store.sync_repository(repo_root, records=records)
+        graph = sync_result.graph
+        symbols_indexed = sync_result.total_symbols
+        imports_indexed = sync_result.total_imports
 
     files_scanned = 0
     chunks_indexed = 0
 
     pending: list[tuple[str, Chunk]] = []  # (collection_name, chunk)
 
-    for record in scanner.scan(repo_root):
+    for record in records:
         files_scanned += 1
         file_chunks = chunker.chunk(record)
         if not file_chunks:
             continue
         collection = _collection_for(record.kind, file_chunks[0].kind)
         for chunk in file_chunks:
+            if graph is not None and chunk.kind in (ChunkKind.function, ChunkKind.klass):
+                extra_meta = graph.chunk_metadata_for(chunk.source_path, chunk.name)
+                if extra_meta:
+                    chunk = replace(chunk, metadata={**chunk.metadata, **extra_meta})
             pending.append((collection, chunk))
 
         if len(pending) >= batch_size:
@@ -128,11 +153,18 @@ async def run_index(
         chunks_indexed += await _flush(pending, store, engine)
 
     logger.info(
-        "Indexing complete: %d files scanned, %d chunks stored",
+        "Indexing complete: %d files scanned, %d chunks stored, %d symbols, %d imports",
         files_scanned,
         chunks_indexed,
+        symbols_indexed,
+        imports_indexed,
     )
-    return IndexResult(files_scanned=files_scanned, chunks_indexed=chunks_indexed)
+    return IndexResult(
+        files_scanned=files_scanned,
+        chunks_indexed=chunks_indexed,
+        symbols_indexed=symbols_indexed,
+        imports_indexed=imports_indexed,
+    )
 
 
 # ---------------------------------------------------------------------------

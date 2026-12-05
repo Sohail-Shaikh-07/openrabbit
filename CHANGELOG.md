@@ -8,6 +8,7 @@ All notable changes to OpenRabbit are documented in this file.
 - Fixed `CoordinatorGraph` to execute review agents concurrently via true LangGraph `START` fan-out with reducer-backed `ReviewState.agent_results` accumulation and optional `max_concurrency` throttling.
 - Added `SelfReflectionCritic` and `0-5` PR `ConfidenceAssessment` scoring to verify multi-agent findings, boost corroborated cross-agent detections, suppress noise, and report merge risk in `openrabbit review`.
 - Expanded Tree-sitter AST chunking and AST-scoped review symbol extraction to 12 languages (`python`, `javascript`, `typescript`, `tsx`, `go`, `rust`, `java`, `c`, `cpp`, `csharp`, `ruby`, `php`).
+- Added incremental Codebase Symbol, Call, and Import Dependency Graph (`rag.code_graph`) persisted in `.openrabbit/code_graph.db` with SHA-256 file caching, cross-language import resolution, multi-hop caller/callee/importer ripple-effect queries, and `rag.indexer` chunk metadata enrichment.
 
 ## v1.10.0 - 2026-12-05
 
