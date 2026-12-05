@@ -297,3 +297,26 @@ async def test_coordinator_respects_max_concurrency_and_duplicate_agent_names() 
 def test_coordinator_rejects_invalid_max_concurrency() -> None:
     with pytest.raises(ValueError, match="max_concurrency"):
         CoordinatorGraph(agents=[], max_concurrency=0)
+
+
+@pytest.mark.asyncio
+async def test_coordinator_preserves_registration_order_past_ten_agents() -> None:
+    from agents.base import BaseReviewAgent
+
+    def _make_indexed_agent(idx: int) -> BaseReviewAgent:
+        class IndexedAgent(BaseReviewAgent):
+            name = f"a{idx}"
+
+            async def run(self, state: ReviewState) -> AgentResult:
+                return AgentResult(
+                    agent=self.name,
+                    findings=[],
+                    confidence=1.0,
+                    execution_time=0.0,
+                )
+
+        return IndexedAgent()
+
+    agents = [_make_indexed_agent(idx) for idx in range(12)]
+    result = await CoordinatorGraph(agents=agents).compile().ainvoke({"agent_results": []})
+    assert [item.agent for item in result["agent_results"]] == [f"a{idx}" for idx in range(12)]

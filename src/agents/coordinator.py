@@ -80,8 +80,9 @@ class CoordinatorGraph:
         )
 
         agent_node_names: list[str] = []
+        index_width = len(str(max(len(self._agents) - 1, 0)))
         for index, agent in enumerate(self._agents):
-            node_name = f"agent_{index}_{agent.name}"
+            node_name = f"agent_{index:0{index_width}d}_{agent.name}"
             agent_node_names.append(node_name)
             builder.add_node(node_name, _make_agent_node(agent, semaphore=semaphore))
 
