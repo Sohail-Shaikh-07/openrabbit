@@ -126,6 +126,7 @@ async def run_review(
     budget_skip_reason: str | None = None
     estimated_tokens = 0
     estimated_cost_usd = 0.0
+    usage_telemetry: dict[str, Any] = {}
     retrieval_result: Any | None = None
     memory_enabled = settings.memory.enabled
     memory_comparison: FindingComparison | None = None
@@ -225,6 +226,9 @@ async def run_review(
         budget_skip_reason = getattr(pipeline_result, "budget_skip_reason", None)
         estimated_tokens = int(getattr(pipeline_result, "estimated_tokens", 0) or 0)
         estimated_cost_usd = float(getattr(pipeline_result, "estimated_cost_usd", 0.0) or 0.0)
+        raw_usage = getattr(pipeline_result, "usage_telemetry", None)
+        if isinstance(raw_usage, dict):
+            usage_telemetry = raw_usage
         if agent_runner is not None:
             ranked, skipped_findings = _exclude_skipped_ranked(
                 ranked,
@@ -338,6 +342,7 @@ async def run_review(
         "budget_skip_reason": budget_skip_reason,
         "estimated_tokens": estimated_tokens,
         "estimated_cost_usd": estimated_cost_usd,
+        "usage_telemetry": usage_telemetry,
         "findings_count": len(ranked),
         "published_findings_count": 0 if dry_run else len(publish_ranked),
         "dropped_findings_count": dropped_findings_count,

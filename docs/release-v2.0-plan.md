@@ -51,6 +51,7 @@ OpenRabbit v2.0 begins the Next-Gen Platform track (`v2.0` through `v2.6`), evol
 - OP-170 adds the incremental Codebase Symbol, Call, and Import Dependency Graph (`rag.code_graph`) persisted in `.openrabbit/code_graph.db` with SHA-256 file caching, cross-language import resolution, multi-hop caller/callee/importer ripple-effect queries, and `rag.indexer` chunk metadata enrichment.
 - OP-171 adds `AgentDimension.bugs` and `RetrievalResult.bugs` in `rag.retriever` backed by `CodeGraph` callers, callees, error contracts, and module importers (working even when Qdrant is offline), and wires `BugDetectionAgent` (`agents.bugs`) to consume `bugs` first.
 - OP-172 adds Macroscope-style `DetectionMode` (`budget`, `balanced`, `precise`, `ultra`) execution profiles (`cli.commands.detection_modes`), per-PR `max_tokens_per_pr` and `max_cost_per_pr_usd` guardrails, and mode-aware `graph_max_hops` and `SelfReflectionCritic` LLM verification.
+- OP-173 adds native `AnthropicClient`, `GeminiClient`, `VLLMClient`, and `LiteLLMClient` adapters plus `LLMUsageRecord` token/latency telemetry across all model providers and `ReviewPipelineResult.usage_telemetry`.
 
 Every task in `v2.0` through `v2.6` must pass:
 

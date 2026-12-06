@@ -152,6 +152,8 @@ class ModelSettings(BaseModel):
         elif self.provider == "openai":
             if self.base_url is not None:
                 raise ValueError("model.base_url is only supported for OpenAI-compatible providers")
+        elif self.provider in {"anthropic", "gemini", "vllm", "litellm"}:
+            return self
         else:
             if not self.base_url:
                 raise ValueError(
