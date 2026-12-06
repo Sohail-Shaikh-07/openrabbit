@@ -39,6 +39,7 @@ _BUILTIN_IGNORES: tuple[str, ...] = (
     ".venv/**",
     "venv/**",
     "node_modules/**",
+    "reference/**",
     ".openrabbit/state.json",
     ".openrabbit/state.json.tmp",
     ".openrabbit/github_app.json",

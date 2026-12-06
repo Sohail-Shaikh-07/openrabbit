@@ -106,7 +106,7 @@ build-backend = "poetry.core.masonry.api"
 line-length = 100
 target-version = "py312"
 src = ["src", "tests"]
-exclude = ["dataset"]
+exclude = ["dataset", "reference"]
 
 [tool.ruff.lint]
 select = [
@@ -130,7 +130,7 @@ known-first-party = ["agents", "api", "benchmarks", "cli", "configs", "finetunin
 [tool.black]
 line-length = 100
 target-version = ["py312"]
-extend-exclude = "dataset/"
+extend-exclude = "(dataset|reference)/"
 
 [tool.mypy]
 python_version = "3.12"

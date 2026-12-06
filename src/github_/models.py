@@ -15,6 +15,18 @@ from pydantic import BaseModel, ConfigDict, Field
 PullRequestState = Literal["open", "closed", "all"]
 ReviewEvent = Literal["APPROVE", "REQUEST_CHANGES", "COMMENT"]
 FileStatus = Literal["added", "modified", "removed", "renamed", "copied", "changed", "unchanged"]
+CheckRunStatus = Literal["queued", "in_progress", "completed"]
+CheckRunConclusion = Literal[
+    "action_required",
+    "cancelled",
+    "failure",
+    "neutral",
+    "success",
+    "skipped",
+    "stale",
+    "timed_out",
+]
+CheckAnnotationLevel = Literal["notice", "warning", "failure"]
 
 
 class _APIObject(BaseModel):
@@ -210,3 +222,51 @@ class IssueComment(_APIObject):
     html_url: str
     created_at: datetime
     updated_at: datetime
+
+
+class CheckRunAnnotation(_APIObject):
+    """Inline file annotation attached to a GitHub Check Run output."""
+
+    path: str
+    start_line: int = Field(ge=1)
+    end_line: int = Field(ge=1)
+    annotation_level: CheckAnnotationLevel
+    message: str
+    title: str | None = None
+    raw_details: str | None = None
+    start_column: int | None = Field(default=None, ge=1)
+    end_column: int | None = Field(default=None, ge=1)
+
+
+class CheckRunOutput(_APIObject):
+    """Summary, details text, and inline annotations for a GitHub Check Run."""
+
+    title: str
+    summary: str
+    text: str | None = None
+    annotations: list[CheckRunAnnotation] = Field(default_factory=list)
+    annotations_count: int | None = None
+
+
+class CheckRunAction(_APIObject):
+    """Interactive action button displayed in the GitHub Checks tab."""
+
+    label: str = Field(max_length=20)
+    description: str = Field(max_length=40)
+    identifier: str = Field(max_length=20)
+
+
+class CheckRun(_APIObject):
+    """Representation of a GitHub Check Run returned by the REST API."""
+
+    id: int
+    name: str
+    head_sha: str
+    status: CheckRunStatus
+    conclusion: CheckRunConclusion | None = None
+    html_url: str | None = None
+    details_url: str | None = None
+    external_id: str | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    output: CheckRunOutput | None = None

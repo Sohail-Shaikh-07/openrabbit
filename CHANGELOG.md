@@ -4,6 +4,7 @@ All notable changes to OpenRabbit are documented in this file.
 
 ## Unreleased
 
+- Added GitHub Check Runs publisher (`github_.check_runs`) and `GitHubClient` Check Runs API methods (`create_check_run`, `update_check_run`, `list_check_runs_for_ref`) for `Correctness`, `Security & Quality Gate`, `Approvability` (including Preview Mode), and custom Check Run Agents with automatic 50-annotation batching (`OP-179`).
 - Expanded GitHub webhook intake and event routing (`api.dispatch`, `api.server`, `configs.GITHUB_APP_WEBHOOK_EVENTS`) for `installation`, `installation_repositories`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread`, `check_run`, `check_suite`, `push`, and `pull_request` `labeled`/`edited` actions with bot self-trigger guards (`OP-178`).
 - Added GitHub App RS256 JWT signing, cached installation access token minting (`github_.app_auth`), and `GitHubClient.from_app_installation` / `resolve_from_settings` support alongside PAT mode (`OP-177`).
 - Added 1-click GitHub App Manifest registration (`github_.manifest` and FastAPI `/github-app/setup`, `/github-app/manifest`, `/github-app/callback`, `/github-app/status`) with single-use CSRF state validation and secret-safe `.openrabbit/github_app.json` persistence.
