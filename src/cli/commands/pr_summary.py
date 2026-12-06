@@ -6,9 +6,15 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
 
-from github_ import RepositoryHandle
+from github_ import (
+    PR_SUMMARY_COMMENT_MARKER,
+    PRSummarySyncResult,
+    PullRequest,
+    RepositoryHandle,
+    sync_pr_summary,
+)
 
-SUMMARY_MARKER = "<!-- openrabbit:pr-summary -->"
+SUMMARY_MARKER = PR_SUMMARY_COMMENT_MARKER
 
 
 @dataclass(frozen=True)
@@ -31,23 +37,39 @@ async def publish_or_update_pr_summary(
 ) -> PRSummaryPublishResult:
     """Create or update OpenRabbit's single managed PR summary comment."""
     body = format_pr_walkthrough_summary(summary)
-    comments = await handle.list_issue_comments(pr_number)
-    existing = next(
-        (comment for comment in reversed(comments) if SUMMARY_MARKER in comment.body), None
+    synced = await sync_pr_summary(
+        handle,
+        pr_number=pr_number,
+        summary_markdown=body,
+        post_in_description=False,
+        skip_unchanged=False,
     )
-    if existing is None:
-        comment = await handle.create_issue_comment(pr_number, body=body)
-        return PRSummaryPublishResult(
-            action="created",
-            comment_id=comment.id,
-            html_url=comment.html_url,
-        )
-
-    comment = await handle.update_issue_comment(existing.id, body=body)
+    action: Literal["created", "updated"] = "created" if synced.action == "created" else "updated"
     return PRSummaryPublishResult(
-        action="updated",
-        comment_id=comment.id,
-        html_url=comment.html_url,
+        action=action,
+        comment_id=synced.comment_id or 0,
+        html_url=synced.html_url,
+    )
+
+
+async def sync_formatted_pr_summary(
+    handle: RepositoryHandle,
+    *,
+    pr_number: int,
+    summary: dict[str, object],
+    auto_summarize: bool = True,
+    post_in_description: bool = True,
+    current_pr: PullRequest | None = None,
+) -> PRSummarySyncResult:
+    """Sync a formatted PR walkthrough summary into PR description markers or sticky comment."""
+    body = format_pr_walkthrough_summary(summary)
+    return await sync_pr_summary(
+        handle,
+        pr_number=pr_number,
+        summary_markdown=body,
+        auto_summarize=auto_summarize,
+        post_in_description=post_in_description,
+        current_pr=current_pr,
     )
 
 
