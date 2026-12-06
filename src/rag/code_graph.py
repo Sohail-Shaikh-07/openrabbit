@@ -773,12 +773,19 @@ class CodeGraphStore:
 
                     lang = _normalize_language(rec.language, rec.path)
                     assert lang is not None
-                    file_symbols, file_imports = extract_file_graph(
-                        raw_bytes.decode("utf-8", errors="replace"),
-                        path=posix,
-                        language=lang,
-                        all_repo_paths=all_repo_paths,
-                    )
+                    try:
+                        file_symbols, file_imports = extract_file_graph(
+                            raw_bytes.decode("utf-8", errors="replace"),
+                            path=posix,
+                            language=lang,
+                            all_repo_paths=all_repo_paths,
+                            raise_on_parser_error=True,
+                        )
+                    except Exception:
+                        logger.warning(
+                            "skipping code graph update for %s due to parser failure", posix
+                        )
+                        continue
 
                     conn.execute("DELETE FROM symbols WHERE path = ?", (posix,))
                     conn.execute("DELETE FROM imports WHERE source_path = ?", (posix,))
@@ -927,6 +934,7 @@ def extract_file_graph(
     path: str,
     language: str,
     all_repo_paths: set[str] | None = None,
+    raise_on_parser_error: bool = False,
 ) -> tuple[list[SymbolNode], list[ImportEdge]]:
     """Extract symbols and imports from one file across all 12 AST languages."""
     normalized_lang = _normalize_language(language, Path(path))
@@ -938,6 +946,8 @@ def extract_file_graph(
 
         parser = get_parser(normalized_lang)
     except Exception:
+        if raise_on_parser_error:
+            raise
         logger.warning("failed to load Tree-sitter parser for %s", normalized_lang)
         return [], []
 
@@ -1501,17 +1511,9 @@ def _extract_python_imports(
                         )
             continue
         if child.type == "import_from_statement":
-            raw = " ".join(_decode(child, source_bytes).split())
-            match = re.match(r"from\s+(\.*[\w.]*)\s+import\s+\(?([^)]+)\)?", raw)
-            if not match:
+            module_spec, imported_syms = _parse_python_import_from(child, source_bytes)
+            if not module_spec:
                 continue
-            module_spec = match.group(1).strip()
-            imported_raw = match.group(2)
-            imported_syms = tuple(
-                part.strip().split(" as ")[0].strip()
-                for part in imported_raw.split(",")
-                if part.strip() and part.strip() != "*"
-            )
             remaining_syms: list[str] = []
             emitted_submodule = False
             for sym in imported_syms:
@@ -1541,6 +1543,29 @@ def _extract_python_imports(
             continue
         if child.type in {"if_statement", "try_statement", "block", "else_clause"}:
             stack.extend(reversed(child.named_children))
+
+
+def _parse_python_import_from(
+    node: Node,
+    source_bytes: bytes,
+) -> tuple[str, tuple[str, ...]]:
+    module_node = node.child_by_field_name("module_name")
+    module_spec = _decode(module_node, source_bytes).strip() if module_node is not None else ""
+    imported_syms: list[str] = []
+    for sub in node.named_children:
+        if sub is module_node or sub.type == "comment":
+            continue
+        if sub.type == "aliased_import":
+            name_node = sub.child_by_field_name("name")
+            if name_node is not None:
+                val = _decode(name_node, source_bytes).strip()
+                if val and val != "*":
+                    imported_syms.append(val)
+        elif sub.type in {"dotted_name", "identifier"}:
+            val = _decode(sub, source_bytes).strip()
+            if val and val != "*":
+                imported_syms.append(val)
+    return module_spec, tuple(dict.fromkeys(imported_syms))
 
 
 def _extract_js_ts_imports(
@@ -1835,6 +1860,13 @@ def _decode(node: Node, source_bytes: bytes) -> str:
 
 def _norm_posix(path: str) -> str:
     cleaned = path.replace("\\", "/").strip()
-    while cleaned.startswith("./"):
-        cleaned = cleaned[2:]
-    return cleaned.strip("/")
+    parts: list[str] = []
+    for token in cleaned.split("/"):
+        if token in {"", "."}:
+            continue
+        if token == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(token)
+    return "/".join(parts)

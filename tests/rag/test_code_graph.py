@@ -325,3 +325,54 @@ def test_multi_submodule_python_imports_and_stale_target_refresh(tmp_path: Path)
     assert [e.source_path for e in second.graph.importers_of("src/pkg/beta.py")] == [
         "src/consumer.py"
     ]
+
+
+def test_multiline_python_import_with_comments_and_relative_c_include(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _write(tmp_path, "src/pkg/alpha.py", "def a() -> int:\n    return 1\n")
+    _write(tmp_path, "src/pkg/beta.py", "def b() -> int:\n    return 2\n")
+    _write(
+        tmp_path,
+        "src/consumer.py",
+        (
+            "from pkg import (\n"
+            "    alpha,  # first submodule\n"
+            "    beta as beta_mod,  # second submodule\n"
+            ")\n"
+            "def run() -> int:\n"
+            "    return alpha.a() + beta_mod.b()\n"
+        ),
+    )
+    _write(tmp_path, "include/helper.h", "int help_fn(int v);\n")
+    _write(tmp_path, "src/main.c", '#include "../include/helper.h"\nint main(void) { return 0; }\n')
+
+    store = CodeGraphStore.for_repository(tmp_path)
+    synced = store.sync_repository(tmp_path)
+    assert {e.resolved_path for e in synced.graph.imports_from("src/consumer.py")} == {
+        "src/pkg/alpha.py",
+        "src/pkg/beta.py",
+    }
+    assert [e.resolved_path for e in synced.graph.imports_from("src/main.c")] == [
+        "include/helper.h"
+    ]
+
+    # Simulate parser failure on updated file: existing symbols and hash must be preserved.
+    _write(tmp_path, "src/pkg/alpha.py", "def a() -> int:\n    return 99\n")
+
+    import tree_sitter_language_pack
+
+    real_get_parser = tree_sitter_language_pack.get_parser
+
+    def failing_parser(lang: str):
+        raise RuntimeError("parser unavailable")
+
+    monkeypatch.setattr(tree_sitter_language_pack, "get_parser", failing_parser)
+    failed_sync = store.sync_repository(tmp_path)
+    assert [s.name for s in failed_sync.graph.symbols_in_file("src/pkg/alpha.py")] == ["a"]
+
+    monkeypatch.setattr(tree_sitter_language_pack, "get_parser", real_get_parser)
+    recovered_sync = store.sync_repository(tmp_path)
+    assert recovered_sync.files_reindexed == 1
+    assert [s.name for s in recovered_sync.graph.symbols_in_file("src/pkg/alpha.py")] == ["a"]
