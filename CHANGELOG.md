@@ -12,6 +12,7 @@ All notable changes to OpenRabbit are documented in this file.
 - Added dedicated `AgentDimension.bugs` (`RetrievalResult.bugs`) backed by `CodeGraph` cross-file callers, callees, and error contracts, and wired `BugDetectionAgent` to consume `bugs` first.
 - Added Macroscope-style Detection Modes (`budget`, `balanced`, `precise`, `ultra`) and per-PR `max_tokens_per_pr` / `max_cost_per_pr_usd` budget guardrails in `ReviewSettings`, `review_pipeline`, and `openrabbit review`.
 - Added native `AnthropicClient`, `GeminiClient`, `VLLMClient`, and `LiteLLMClient` adapters with structured token and latency usage telemetry (`LLMUsageRecord` and `ReviewPipelineResult.usage_telemetry`).
+- Added dual async `SQLiteStorageBackend` and `PostgresStorageBackend` persistence plus `ReviewJobQueue` (`src/storage/`) and `StorageSettings`.
 
 ## v1.10.0 - 2026-12-05
 

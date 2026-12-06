@@ -27,6 +27,7 @@ from configs.schema import (
     QualitySettings,
     RepositorySettings,
     ReviewSettings,
+    StorageSettings,
     WebhookSettings,
 )
 
@@ -62,6 +63,7 @@ class Settings(BaseModel):
     memory: MemorySettings = MemorySettings()
     quality: QualitySettings = QualitySettings()
     knowledge: KnowledgeSettings = KnowledgeSettings()
+    storage: StorageSettings = StorageSettings()
     _config_dir: Path | None = PrivateAttr(default=None)
     _workspace_root: Path | None = PrivateAttr(default=None)
 
@@ -112,6 +114,25 @@ class Settings(BaseModel):
     def resolved_workspace_root(self) -> Path:
         """Return the local repository root used for quality-gate commands."""
         return (self._workspace_root or Path.cwd()).resolve()
+
+    def resolved_storage_path(self) -> Path:
+        """Return the SQLite path used for persistent jobs and run records."""
+        if self.storage.sqlite_path:
+            raw = Path(self.storage.sqlite_path).expanduser()
+            if raw.is_absolute():
+                return raw
+            base = self._config_dir or Path.cwd() / CONFIG_SUBDIR
+            return (base / raw).resolve()
+        base = self._config_dir or Path.cwd() / CONFIG_SUBDIR
+        return base / "state" / "openrabbit_platform.db"
+
+    def resolved_postgres_dsn(self, env: dict[str, str] | None = None) -> str | None:
+        """Return the PostgreSQL DSN from its configured environment variable."""
+        source = env if env is not None else os.environ
+        dsn = source.get(self.storage.postgres_dsn_env)
+        if dsn:
+            return dsn
+        return _persistent_windows_env(self.storage.postgres_dsn_env)
 
 
 def find_config_file(start: Path) -> Path:

@@ -483,3 +483,29 @@ class KnowledgeSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     connectors: KnowledgeConnectorsSettings = KnowledgeConnectorsSettings()
+
+
+class StorageSettings(BaseModel):
+    """Dual SQLite/PostgreSQL persistence configuration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    backend: Literal["sqlite", "postgres"] = "sqlite"
+    sqlite_path: str | None = None
+    postgres_dsn_env: str = "OPENRABBIT_POSTGRES_DSN"
+
+    @field_validator("sqlite_path")
+    @classmethod
+    def _normalise_sqlite_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+    @field_validator("postgres_dsn_env")
+    @classmethod
+    def _non_empty_dsn_env(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("storage.postgres_dsn_env must be non-empty")
+        return stripped
