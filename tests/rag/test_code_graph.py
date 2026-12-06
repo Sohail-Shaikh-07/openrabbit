@@ -255,3 +255,73 @@ def test_import_disambiguation_and_multi_hop_pr_impact(tmp_path: Path) -> None:
     assert reasons["post_checkout"] == "call_graph_caller"
     assert reasons["validate_amount"] == "call_graph_callee"
     assert "ship_box" not in reasons
+
+
+def test_same_line_nested_symbols_multiline_signatures_and_nested_closures(
+    tmp_path: Path,
+) -> None:
+    # Same-line nested functions named `inner` must get distinct column-qualified symbol_ids.
+    _write(
+        tmp_path,
+        "src/minified.js",
+        "function a(){ function inner(){ return one(); } } function b(){ function inner(){ return two(); } }\n",
+    )
+    # Multiline signature + nested arrow callback vs top-level arrow function.
+    _write(
+        tmp_path,
+        "src/handler.ts",
+        (
+            "// import { ghost } from './ghost';\n"
+            "const sample = \"import { fake } from './fake'\";\n"
+            "export function processItems(\n"
+            "  items: string[],\n"
+            "  strict: boolean,\n"
+            "): number {\n"
+            "  const mapped = items.map((x) => nestedCall(x));\n"
+            "  return directCall(mapped);\n"
+            "}\n"
+            "export const topArrow = (v: string): string => arrowTarget(v);\n"
+        ),
+    )
+
+    store = CodeGraphStore.for_repository(tmp_path)
+    synced = store.sync_repository(tmp_path)
+    inners = synced.graph.find_definitions("inner")
+    assert len(inners) == 2
+    assert inners[0].symbol_id != inners[1].symbol_id
+
+    proc = synced.graph.find_definitions("processItems")[0]
+    assert "items: string[]" in proc.signature
+    assert "strict: boolean" in proc.signature
+    assert "): number" in proc.signature
+    assert "directCall" in proc.calls
+    assert "nestedCall" not in proc.calls
+
+    arrow = synced.graph.find_definitions("topArrow")[0]
+    assert "arrowTarget" in arrow.calls
+
+    # Commented-out and string-literal imports must not produce ImportEdges.
+    assert synced.graph.imports_from("src/handler.ts") == []
+
+
+def test_multi_submodule_python_imports_and_stale_target_refresh(tmp_path: Path) -> None:
+    alpha = _write(tmp_path, "src/pkg/alpha.py", "def run_alpha() -> int:\n    return 1\n")
+    _write(tmp_path, "src/pkg/beta.py", "def run_beta() -> int:\n    return 2\n")
+    _write(
+        tmp_path,
+        "src/consumer.py",
+        "from pkg import alpha, beta\n\ndef execute() -> int:\n    return 0\n",
+    )
+
+    store = CodeGraphStore.for_repository(tmp_path)
+    first = store.sync_repository(tmp_path)
+    resolved_targets = {edge.resolved_path for edge in first.graph.imports_from("src/consumer.py")}
+    assert resolved_targets == {"src/pkg/alpha.py", "src/pkg/beta.py"}
+
+    # Removing alpha.py must refresh consumer.py's previously resolved import edge.
+    alpha.unlink()
+    second = store.sync_repository(tmp_path)
+    assert second.graph.importers_of("src/pkg/alpha.py") == []
+    assert [e.source_path for e in second.graph.importers_of("src/pkg/beta.py")] == [
+        "src/consumer.py"
+    ]

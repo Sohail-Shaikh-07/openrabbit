@@ -727,16 +727,25 @@ class CodeGraphStore:
                 str(row[0]): str(row[1])
                 for row in conn.execute("SELECT path, sha256 FROM file_hashes").fetchall()
             }
-            existing_resolved_null = {
-                str(row[0])
-                for row in conn.execute(
-                    "SELECT DISTINCT source_path FROM imports WHERE resolved_path IS NULL"
-                ).fetchall()
-            }
-
             current_paths = {rec.path.as_posix() for rec in code_records}
             removed_paths = sorted(set(existing_hashes) - current_paths)
-            added_or_removed = bool(removed_paths or (current_paths - set(existing_hashes)))
+            added_paths = current_paths - set(existing_hashes)
+
+            affected_import_sources: set[str] = set()
+            if added_paths:
+                affected_import_sources.update(
+                    str(row[0])
+                    for row in conn.execute("SELECT DISTINCT source_path FROM imports").fetchall()
+                )
+            elif removed_paths:
+                placeholders = ",".join("?" for _ in removed_paths)
+                affected_import_sources.update(
+                    str(row[0])
+                    for row in conn.execute(
+                        f"SELECT DISTINCT source_path FROM imports WHERE resolved_path IN ({placeholders})",
+                        removed_paths,
+                    ).fetchall()
+                )
 
             files_reindexed = 0
             files_cached = 0
@@ -755,9 +764,8 @@ class CodeGraphStore:
                         logger.warning("cannot read %s for code graph", rec.absolute_path)
                         continue
                     digest = hashlib.sha256(raw_bytes).hexdigest()
-                    # Re-resolve cached files with unresolved imports only if repo file set changed.
-                    needs_reparse = existing_hashes.get(posix) != digest or (
-                        added_or_removed and posix in existing_resolved_null
+                    needs_reparse = (
+                        existing_hashes.get(posix) != digest or posix in affected_import_sources
                     )
                     if not needs_reparse:
                         files_cached += 1
@@ -780,7 +788,7 @@ class CodeGraphStore:
                     )
                     conn.executemany(
                         """
-                        INSERT INTO symbols(
+                        INSERT OR REPLACE INTO symbols(
                             symbol_id, name, qualified_name, kind, path, language,
                             start_line, end_line, signature, calls_json, errors_json
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1086,7 +1094,7 @@ def _build_symbol_node(
         )
     signature = _extract_signature(node, source_bytes)
     return SymbolNode(
-        symbol_id=f"{path}::{qualified_name}:{start_line}",
+        symbol_id=f"{path}::{qualified_name}:{start_line}:{node.start_point.column}",
         name=name,
         qualified_name=qualified_name,
         kind=kind,
@@ -1100,6 +1108,20 @@ def _build_symbol_node(
     )
 
 
+_NESTED_CLOSURE_TYPES: frozenset[str] = frozenset(
+    {
+        "arrow_function",
+        "function_expression",
+        "generator_function",
+        "lambda",
+        "closure_expression",
+        "anonymous_function",
+        "anonymous_method_expression",
+        "lambda_expression",
+    }
+)
+
+
 def _collect_calls_and_errors(
     root: Node,
     *,
@@ -1108,21 +1130,30 @@ def _collect_calls_and_errors(
     calls: list[str],
     errors: list[str],
 ) -> None:
+    effective_root = _unwrap_arrow_node(root) if root.type == "variable_declarator" else root
+    if effective_root is None:
+        effective_root = root
+
     ruby_locals: set[str] = set()
     if language == "ruby":
-        params = root.child_by_field_name("parameters")
+        params = effective_root.child_by_field_name("parameters")
         if params is not None:
             for pchild in params.named_children:
                 if pchild.type == "identifier":
                     ruby_locals.add(_decode(pchild, source_bytes).strip())
 
-    stack: list[Node] = list(reversed(root.named_children))
+    stack: list[Node] = list(reversed(effective_root.named_children))
     while stack:
         current = stack.pop()
         ctype = current.type
 
-        # Do not attribute calls inside nested function/class declarations to the outer symbol.
-        if ctype in _FUNCTION_LIKE_TYPES or ctype in _CLASS_NODE_TYPES:
+        # Do not attribute calls inside nested functions, classes, or closures to the outer symbol.
+        if (
+            ctype in _FUNCTION_LIKE_TYPES
+            or ctype in _CLASS_NODE_TYPES
+            or ctype in _NESTED_CLOSURE_TYPES
+            or (ctype == "variable_declarator" and _is_arrow_declarator(current))
+        ):
             continue
 
         if language == "ruby" and ctype == "assignment":
@@ -1219,12 +1250,18 @@ def _last_identifier(node: Node, source_bytes: bytes) -> str | None:
 
 
 def _extract_signature(node: Node, source_bytes: bytes) -> str:
-    raw = _decode(node, source_bytes).strip()
-    first_line = raw.splitlines()[0].strip() if raw else ""
-    for sep in ("{", ":"):
-        if first_line.endswith(sep) and sep == "{":
-            first_line = first_line[:-1].rstrip()
-    collapsed = " ".join(first_line.split())
+    target = _unwrap_arrow_node(node) if node.type == "variable_declarator" else node
+    body = (target.child_by_field_name("body") if target is not None else None) or (
+        node.child_by_field_name("body")
+    )
+    if body is not None and body.start_byte > node.start_byte:
+        raw = source_bytes[node.start_byte : body.start_byte].decode("utf-8", errors="replace")
+    else:
+        raw = _decode(node, source_bytes)
+    cleaned = raw.strip()
+    if cleaned.endswith("{"):
+        cleaned = cleaned[:-1].rstrip()
+    collapsed = " ".join(cleaned.split())
     return collapsed[:240]
 
 
@@ -1267,7 +1304,7 @@ def _extract_symbol_name(node: Node, source_bytes: bytes) -> str:
     return "<anonymous>"
 
 
-def _is_arrow_declarator(node: Node) -> bool:
+def _unwrap_arrow_node(node: Node) -> Node | None:
     value = node.child_by_field_name("value")
     while value is not None and value.type in {
         "parenthesized_expression",
@@ -1276,11 +1313,17 @@ def _is_arrow_declarator(node: Node) -> bool:
         "type_assertion",
     }:
         if not value.named_children:
-            return False
+            return None
         value = (
             value.named_children[-1] if value.type == "type_assertion" else value.named_children[0]
         )
-    return value is not None and value.type in {"arrow_function", "function_expression"}
+    if value is not None and value.type in {"arrow_function", "function_expression"}:
+        return value
+    return None
+
+
+def _is_arrow_declarator(node: Node) -> bool:
+    return _unwrap_arrow_node(node) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -1297,78 +1340,143 @@ def _walk_imports(
     repo_paths: set[str],
     out: list[ImportEdge],
 ) -> None:
-    text = source_bytes.decode("utf-8", errors="replace")
-
     if language == "python":
         _extract_python_imports(root, source_bytes, path, repo_paths, out)
-    elif language in {"javascript", "typescript", "tsx"}:
-        _extract_js_ts_imports(text, path, repo_paths, out)
-    elif language == "go":
-        for match in re.finditer(r'import\s+(?:\(\s*([\s\S]*?)\s*\)|"([^"]+)")', text):
-            block, single = match.group(1), match.group(2)
-            specs = [single] if single else re.findall(r'"([^"]+)"', block or "")
-            for spec in specs:
-                resolved = _resolve_segment_import(spec, repo_paths, extensions=(".go",))
+        return
+    if language in {"javascript", "typescript", "tsx"}:
+        _extract_js_ts_imports(root, source_bytes, path, repo_paths, out)
+        return
+
+    stack: list[Node] = list(reversed(root.named_children))
+    while stack:
+        node = stack.pop()
+        ntype = node.type
+        if "comment" in ntype:
+            continue
+
+        if language == "go" and ntype == "import_spec":
+            path_node = node.child_by_field_name("path") or (
+                node.named_children[-1] if node.named_children else None
+            )
+            if path_node is not None:
+                spec = _strip_quotes(_decode(path_node, source_bytes))
+                if spec:
+                    resolved = _resolve_segment_import(spec, repo_paths, extensions=(".go",))
+                    out.append(ImportEdge(source_path=path, specifier=spec, resolved_path=resolved))
+            continue
+
+        if language == "rust" and ntype == "use_declaration":
+            raw = _decode(node, source_bytes).strip()
+            spec = re.sub(r"^(?:pub(?:\([^)]*\))?\s+)?use\s+", "", raw).rstrip(";").strip()
+            if spec:
+                cleaned = spec.replace("crate::", "").replace("self::", "").replace("::", "/")
+                base = cleaned.split("{")[0].rstrip("/")
+                resolved = _resolve_segment_import(base, repo_paths, extensions=(".rs",))
                 out.append(ImportEdge(source_path=path, specifier=spec, resolved_path=resolved))
-    elif language == "rust":
-        for match in re.finditer(r"\buse\s+([^;]+);", text):
-            spec = match.group(1).strip()
-            cleaned = spec.replace("crate::", "").replace("self::", "").replace("::", "/")
-            base = cleaned.split("{")[0].rstrip("/")
-            resolved = _resolve_segment_import(base, repo_paths, extensions=(".rs",))
-            out.append(ImportEdge(source_path=path, specifier=spec, resolved_path=resolved))
-    elif language == "java":
-        for match in re.finditer(r"^\s*import\s+(?:static\s+)?([\w.]+)\s*;", text, re.MULTILINE):
-            spec = match.group(1)
-            slash_spec = spec.replace(".", "/")
-            resolved = _resolve_segment_import(slash_spec, repo_paths, extensions=(".java",))
-            sym_name = spec.rsplit(".", 1)[-1]
-            syms = () if sym_name == "*" else (sym_name,)
-            out.append(
-                ImportEdge(
-                    source_path=path,
-                    specifier=spec,
-                    imported_symbols=syms,
-                    resolved_path=resolved,
+            continue
+
+        if language == "java" and ntype == "import_declaration":
+            raw = _decode(node, source_bytes).strip()
+            match = re.match(r"^import\s+(?:static\s+)?([\w.*]+)\s*;", raw)
+            if match:
+                spec = match.group(1)
+                resolved = _resolve_segment_import(
+                    spec.replace(".", "/"), repo_paths, extensions=(".java",)
                 )
-            )
-    elif language in {"c", "cpp"}:
-        for match in re.finditer(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', text, re.MULTILINE):
-            spec = match.group(1).strip()
-            resolved = _resolve_c_include(path, spec, repo_paths)
-            out.append(ImportEdge(source_path=path, specifier=spec, resolved_path=resolved))
-    elif language == "csharp":
-        for match in re.finditer(r"^\s*using\s+(?:static\s+)?([\w.]+)\s*;", text, re.MULTILINE):
-            spec = match.group(1)
-            resolved = _resolve_segment_import(
-                spec.replace(".", "/"), repo_paths, extensions=(".cs",)
-            )
-            out.append(ImportEdge(source_path=path, specifier=spec, resolved_path=resolved))
-    elif language == "ruby":
-        for match in re.finditer(
-            r"""\b(require_relative|require)\s*\(?\s*['"]([^'"]+)['"]""", text
-        ):
-            kind, spec = match.group(1), match.group(2)
-            resolved = (
-                _resolve_relative_import(path, spec, repo_paths, extensions=(".rb",))
-                if kind == "require_relative"
-                else _resolve_segment_import(spec, repo_paths, extensions=(".rb",))
-            )
-            out.append(ImportEdge(source_path=path, specifier=spec, resolved_path=resolved))
-    elif language == "php":
-        for match in re.finditer(r"^\s*use\s+([\w\\]+)\s*;", text, re.MULTILINE):
-            spec = match.group(1)
-            slash_spec = spec.replace("\\", "/")
-            resolved = _resolve_segment_import(slash_spec, repo_paths, extensions=(".php",))
-            sym_name = spec.rsplit("\\", 1)[-1]
-            out.append(
-                ImportEdge(
-                    source_path=path,
-                    specifier=spec,
-                    imported_symbols=(sym_name,),
-                    resolved_path=resolved,
+                sym_name = spec.rsplit(".", 1)[-1]
+                syms = () if sym_name == "*" else (sym_name,)
+                out.append(
+                    ImportEdge(
+                        source_path=path,
+                        specifier=spec,
+                        imported_symbols=syms,
+                        resolved_path=resolved,
+                    )
                 )
+            continue
+
+        if language in {"c", "cpp"} and ntype == "preproc_include":
+            path_node = node.child_by_field_name("path")
+            raw_path = (
+                _decode(path_node, source_bytes)
+                if path_node is not None
+                else _decode(node, source_bytes)
             )
+            match = re.search(r'[<"]([^>"]+)[>"]', raw_path)
+            if match:
+                spec = match.group(1).strip()
+                resolved = _resolve_c_include(path, spec, repo_paths)
+                out.append(ImportEdge(source_path=path, specifier=spec, resolved_path=resolved))
+            continue
+
+        if language == "csharp" and ntype == "using_directive":
+            raw = _decode(node, source_bytes).strip()
+            match = re.match(r"^using\s+(?:static\s+|global\s+)*([\w.]+)\s*;", raw)
+            if match:
+                spec = match.group(1)
+                resolved = _resolve_segment_import(
+                    spec.replace(".", "/"), repo_paths, extensions=(".cs",)
+                )
+                out.append(ImportEdge(source_path=path, specifier=spec, resolved_path=resolved))
+            continue
+
+        if language == "ruby" and ntype == "call":
+            method_node = node.child_by_field_name("method")
+            args_node = node.child_by_field_name("arguments")
+            if method_node is not None and args_node is not None:
+                kind = _decode(method_node, source_bytes).strip()
+                if kind in {"require", "require_relative"} and args_node.named_children:
+                    first_arg = args_node.named_children[0]
+                    if first_arg.type in {"string", "simple_symbol"}:
+                        spec = _strip_quotes(_decode(first_arg, source_bytes)).lstrip(":")
+                        if spec:
+                            resolved = (
+                                _resolve_relative_import(
+                                    path, spec, repo_paths, extensions=(".rb",)
+                                )
+                                if kind == "require_relative"
+                                else _resolve_segment_import(spec, repo_paths, extensions=(".rb",))
+                            )
+                            out.append(
+                                ImportEdge(
+                                    source_path=path,
+                                    specifier=spec,
+                                    resolved_path=resolved,
+                                )
+                            )
+                            continue
+
+        if language == "php" and ntype == "namespace_use_declaration":
+            raw = _decode(node, source_bytes).strip()
+            match = re.match(r"^use\s+(?:function\s+|const\s+)?([\w\\]+)\s*;", raw)
+            if match:
+                spec = match.group(1).lstrip("\\")
+                resolved = _resolve_segment_import(
+                    spec.replace("\\", "/"), repo_paths, extensions=(".php",)
+                )
+                sym_name = spec.rsplit("\\", 1)[-1]
+                out.append(
+                    ImportEdge(
+                        source_path=path,
+                        specifier=spec,
+                        imported_symbols=(sym_name,),
+                        resolved_path=resolved,
+                    )
+                )
+            continue
+
+        # Skip string literals so embedded sample code never produces fake imports.
+        if "string" in ntype:
+            continue
+
+        stack.extend(reversed(node.named_children))
+
+
+def _strip_quotes(raw: str) -> str:
+    cleaned = raw.strip()
+    if len(cleaned) >= 2 and cleaned[0] in {'"', "'", "`"} and cleaned[-1] == cleaned[0]:
+        return cleaned[1:-1]
+    return cleaned
 
 
 def _extract_python_imports(
@@ -1378,18 +1486,21 @@ def _extract_python_imports(
     repo_paths: set[str],
     out: list[ImportEdge],
 ) -> None:
-    for child in root.named_children:
+    stack: list[Node] = list(reversed(root.named_children))
+    while stack:
+        child = stack.pop()
         if child.type == "import_statement":
             raw = _decode(child, source_bytes)
             for mod in re.findall(r"\bimport\s+([\w.,\s]+)", raw):
                 for part in mod.split(","):
                     spec = part.strip().split()[0]
                     if spec:
-                        resolved = _resolve_python_module(path, spec, repo_paths)
+                        resolved = _resolve_python_module_only(path, spec, repo_paths)
                         out.append(
                             ImportEdge(source_path=path, specifier=spec, resolved_path=resolved)
                         )
-        elif child.type == "import_from_statement":
+            continue
+        if child.type == "import_from_statement":
             raw = " ".join(_decode(child, source_bytes).split())
             match = re.match(r"from\s+(\.*[\w.]*)\s+import\s+\(?([^)]+)\)?", raw)
             if not match:
@@ -1401,95 +1512,184 @@ def _extract_python_imports(
                 for part in imported_raw.split(",")
                 if part.strip() and part.strip() != "*"
             )
-            resolved = _resolve_python_module(path, module_spec, repo_paths, imported_syms)
-            out.append(
-                ImportEdge(
-                    source_path=path,
-                    specifier=module_spec,
-                    imported_symbols=imported_syms,
-                    resolved_path=resolved,
+            remaining_syms: list[str] = []
+            emitted_submodule = False
+            for sym in imported_syms:
+                sub_resolved = _resolve_python_submodule_only(path, module_spec, sym, repo_paths)
+                if sub_resolved is not None:
+                    emitted_submodule = True
+                    out.append(
+                        ImportEdge(
+                            source_path=path,
+                            specifier=module_spec,
+                            imported_symbols=(sym,),
+                            resolved_path=sub_resolved,
+                        )
+                    )
+                else:
+                    remaining_syms.append(sym)
+            if remaining_syms or not emitted_submodule:
+                mod_resolved = _resolve_python_module_only(path, module_spec, repo_paths)
+                out.append(
+                    ImportEdge(
+                        source_path=path,
+                        specifier=module_spec,
+                        imported_symbols=tuple(remaining_syms),
+                        resolved_path=mod_resolved,
+                    )
                 )
-            )
+            continue
+        if child.type in {"if_statement", "try_statement", "block", "else_clause"}:
+            stack.extend(reversed(child.named_children))
 
 
 def _extract_js_ts_imports(
-    text: str,
+    root: Node,
+    source_bytes: bytes,
     path: str,
     repo_paths: set[str],
     out: list[ImportEdge],
 ) -> None:
-    pattern = re.compile(
-        r"""(?:import|export)\s+(?:([\s\S]*?)\s+from\s+)?['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)"""
-    )
     js_exts = (".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs")
-    for match in pattern.finditer(text):
-        clause = (match.group(1) or "").strip()
-        spec = (match.group(2) or match.group(3) or "").strip()
-        if not spec:
+    stack: list[Node] = list(reversed(root.named_children))
+    while stack:
+        node = stack.pop()
+        ntype = node.type
+        if "comment" in ntype or "string" in ntype:
             continue
-        syms: list[str] = []
-        brace_match = re.search(r"\{([^}]+)\}", clause)
-        if brace_match:
-            for item in brace_match.group(1).split(","):
-                cleaned = item.replace("type ", "").strip().split(" as ")[0].strip()
-                if cleaned:
-                    syms.append(cleaned)
-        default_part = clause.split("{")[0].rstrip(", ").replace("type ", "").strip()
-        if default_part and not default_part.startswith("*"):
-            syms.append(default_part)
-        resolved = (
-            _resolve_relative_import(path, spec, repo_paths, extensions=js_exts)
-            if spec.startswith(".")
-            else _resolve_segment_import(spec, repo_paths, extensions=js_exts)
-        )
-        out.append(
-            ImportEdge(
-                source_path=path,
-                specifier=spec,
-                imported_symbols=tuple(dict.fromkeys(syms)),
-                resolved_path=resolved,
-            )
-        )
+
+        if ntype in {"import_statement", "export_statement"}:
+            source_node = node.child_by_field_name("source")
+            if source_node is not None:
+                spec = _strip_quotes(_decode(source_node, source_bytes))
+                if spec:
+                    syms = _extract_js_clause_symbols(node, source_bytes)
+                    resolved = (
+                        _resolve_relative_import(path, spec, repo_paths, extensions=js_exts)
+                        if spec.startswith(".")
+                        else _resolve_segment_import(spec, repo_paths, extensions=js_exts)
+                    )
+                    out.append(
+                        ImportEdge(
+                            source_path=path,
+                            specifier=spec,
+                            imported_symbols=syms,
+                            resolved_path=resolved,
+                        )
+                    )
+                continue
+
+        if ntype == "call_expression":
+            fn_node = node.child_by_field_name("function")
+            args_node = node.child_by_field_name("arguments")
+            if (
+                fn_node is not None
+                and fn_node.type == "identifier"
+                and _decode(fn_node, source_bytes).strip() == "require"
+                and args_node is not None
+                and args_node.named_children
+                and args_node.named_children[0].type == "string"
+            ):
+                spec = _strip_quotes(_decode(args_node.named_children[0], source_bytes))
+                if spec:
+                    resolved = (
+                        _resolve_relative_import(path, spec, repo_paths, extensions=js_exts)
+                        if spec.startswith(".")
+                        else _resolve_segment_import(spec, repo_paths, extensions=js_exts)
+                    )
+                    out.append(ImportEdge(source_path=path, specifier=spec, resolved_path=resolved))
+                    continue
+
+        stack.extend(reversed(node.named_children))
 
 
-def _resolve_python_module(
+def _extract_js_clause_symbols(node: Node, source_bytes: bytes) -> tuple[str, ...]:
+    syms: list[str] = []
+    stack: list[Node] = list(reversed(node.named_children))
+    while stack:
+        cur = stack.pop()
+        if cur.type == "string":
+            continue
+        if cur.type in {"import_specifier", "export_specifier"}:
+            name_node = cur.child_by_field_name("name")
+            if name_node is not None:
+                val = _decode(name_node, source_bytes).strip()
+                if val:
+                    syms.append(val)
+            continue
+        if (
+            cur.type == "identifier"
+            and cur.parent is not None
+            and cur.parent.type == "import_clause"
+        ):
+            val = _decode(cur, source_bytes).strip()
+            if val:
+                syms.append(val)
+            continue
+        stack.extend(reversed(cur.named_children))
+    return tuple(dict.fromkeys(syms))
+
+
+def _python_relative_base(source_path: str, module_spec: str) -> str | None:
+    dots = len(module_spec) - len(module_spec.lstrip("."))
+    remainder = module_spec.lstrip(".").replace(".", "/")
+    parent_parts = list(PurePosixPath(source_path).parent.parts)
+    up = max(0, dots - 1)
+    if up > len(parent_parts):
+        return None
+    base_parts = parent_parts[: len(parent_parts) - up]
+    return "/".join([*base_parts, *([remainder] if remainder else [])])
+
+
+def _resolve_python_submodule_only(
     source_path: str,
     module_spec: str,
+    symbol: str,
     repo_paths: set[str],
-    imported_syms: tuple[str, ...] = (),
 ) -> str | None:
-    if not repo_paths or not module_spec:
+    if not repo_paths or not module_spec or not symbol:
         return None
-
     if module_spec.startswith("."):
-        dots = len(module_spec) - len(module_spec.lstrip("."))
-        remainder = module_spec.lstrip(".").replace(".", "/")
-        parent_parts = list(PurePosixPath(source_path).parent.parts)
-        up = max(0, dots - 1)
-        if up > len(parent_parts):
+        rel_base = _python_relative_base(source_path, module_spec)
+        if rel_base is None:
             return None
-        base_parts = parent_parts[: len(parent_parts) - up]
-        rel_base = "/".join([*base_parts, *([remainder] if remainder else [])])
-        candidates = [f"{rel_base}.py", f"{rel_base}/__init__.py"]
-        for sym in imported_syms:
-            candidates.insert(0, f"{rel_base}/{sym}.py" if rel_base else f"{sym}.py")
-        for cand in candidates:
+        prefix = f"{rel_base}/{symbol}" if rel_base else symbol
+        for cand in (f"{prefix}.py", f"{prefix}/__init__.py"):
             cleaned = cand.strip("/")
             if cleaned in repo_paths:
                 return cleaned
         return None
 
     rel = module_spec.replace(".", "/")
-    prefixes = ("", "src/", "app/")
-    candidates = []
-    for prefix in prefixes:
-        for sym in imported_syms:
-            candidates.append(f"{prefix}{rel}/{sym}.py")
-        candidates.append(f"{prefix}{rel}.py")
-        candidates.append(f"{prefix}{rel}/__init__.py")
-    for cand in candidates:
-        if cand in repo_paths:
-            return cand
+    for prefix in ("", "src/", "app/"):
+        for cand in (f"{prefix}{rel}/{symbol}.py", f"{prefix}{rel}/{symbol}/__init__.py"):
+            if cand in repo_paths:
+                return cand
+    return None
+
+
+def _resolve_python_module_only(
+    source_path: str,
+    module_spec: str,
+    repo_paths: set[str],
+) -> str | None:
+    if not repo_paths or not module_spec:
+        return None
+    if module_spec.startswith("."):
+        rel_base = _python_relative_base(source_path, module_spec)
+        if rel_base is None or not rel_base:
+            return None
+        for cand in (f"{rel_base}.py", f"{rel_base}/__init__.py"):
+            cleaned = cand.strip("/")
+            if cleaned in repo_paths:
+                return cleaned
+        return None
+
+    rel = module_spec.replace(".", "/")
+    for prefix in ("", "src/", "app/"):
+        for cand in (f"{prefix}{rel}.py", f"{prefix}{rel}/__init__.py"):
+            if cand in repo_paths:
+                return cand
     return None
 
 
