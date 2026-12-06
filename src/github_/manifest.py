@@ -14,6 +14,7 @@ private key, and webhook secret) in one click:
 
 from __future__ import annotations
 
+import errno
 import html
 import json
 import os
@@ -293,8 +294,15 @@ class GitHubAppCredentialsStore:
     def path(self) -> Path:
         return self._path
 
-    def save(self, credentials: GitHubAppCredentials) -> None:
+    def save(
+        self,
+        credentials: GitHubAppCredentials,
+        *,
+        overwrite: bool = True,
+    ) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        if not overwrite and self._path.exists():
+            raise FileExistsError("GitHub App credentials already exist.")
         tmp = self._path.with_suffix(".json.tmp")
         payload = json.dumps(credentials.to_storage_dict(), indent=2)
         tmp.unlink(missing_ok=True)
@@ -304,7 +312,17 @@ class GitHubAppCredentialsStore:
                 stream.write(payload)
             if os.name != "nt":
                 os.chmod(tmp, 0o600)
-            os.replace(tmp, self._path)
+            if overwrite:
+                os.replace(tmp, self._path)
+            else:
+                try:
+                    os.link(tmp, self._path)
+                except OSError as exc:
+                    if exc.errno == errno.EEXIST or self._path.exists():
+                        raise FileExistsError("GitHub App credentials already exist.") from exc
+                    os.replace(tmp, self._path)
+                finally:
+                    tmp.unlink(missing_ok=True)
             if os.name != "nt":
                 os.chmod(self._path, 0o600)
         except Exception:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import html
 import json
@@ -95,6 +96,7 @@ def create_app(
         settings.resolved_workspace_root() / ".openrabbit" / "github_app.json"
     )
     state_store = manifest_state_store or ManifestStateStore()
+    registration_lock = asyncio.Lock()
     expected_setup_token = (
         manifest_setup_token
         if manifest_setup_token is not None
@@ -175,30 +177,40 @@ def create_app(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid or expired GitHub App registration state.",
             )
-        if creds_store.load() is not None and not allow_replace:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    "GitHub App is already registered and cannot be "
-                    "overwritten without operator authorization."
-                ),
-            )
-        if not code or not code.strip():
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Missing GitHub App manifest conversion code.",
-            )
-        try:
-            credentials = await exchange_manifest_code(
-                code,
-                transport=manifest_http_transport,
-            )
-        except ManifestExchangeError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=str(exc),
-            ) from exc
-        creds_store.save(credentials)
+        async with registration_lock:
+            if creds_store.load() is not None and not allow_replace:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "GitHub App is already registered and cannot be "
+                        "overwritten without operator authorization."
+                    ),
+                )
+            if not code or not code.strip():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Missing GitHub App manifest conversion code.",
+                )
+            try:
+                credentials = await exchange_manifest_code(
+                    code,
+                    transport=manifest_http_transport,
+                )
+            except ManifestExchangeError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=str(exc),
+                ) from exc
+            try:
+                creds_store.save(credentials, overwrite=allow_replace)
+            except FileExistsError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "GitHub App is already registered and cannot be "
+                        "overwritten without operator authorization."
+                    ),
+                ) from exc
         summary = credentials.public_summary()
         app_slug = html.escape(str(summary["slug"]))
         app_id = html.escape(str(summary["app_id"]))
