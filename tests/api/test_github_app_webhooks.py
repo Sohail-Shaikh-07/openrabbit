@@ -122,21 +122,32 @@ async def test_review_comment_fix_trigger_thread_reply_and_bot_ignore() -> None:
         "installation": {"id": 77},
     }
 
+    fix_payload = {
+        **base_payload,
+        "comment": {
+            "id": 501,
+            "user": {"login": "alice", "type": "User"},
+            "body": "Please fix it for me on this branch",
+            "path": "src/auth.py",
+            "line": 44,
+            "in_reply_to_id": 499,
+            "commit_id": "a" * 40,
+        },
+    }
+    unconfigured_fix = map_webhook_event(
+        "pull_request_review_comment",
+        fix_payload,
+        expected_repository="o/r",
+        has_review_comment_hook=False,
+    )
+    assert unconfigured_fix.request is None
+    assert unconfigured_fix.reason == "review_comment_fix_handler_unconfigured"
+
     fix_plan = map_webhook_event(
         "pull_request_review_comment",
-        {
-            **base_payload,
-            "comment": {
-                "id": 501,
-                "user": {"login": "alice", "type": "User"},
-                "body": "Please fix it for me on this branch",
-                "path": "src/auth.py",
-                "line": 44,
-                "in_reply_to_id": 499,
-                "commit_id": "a" * 40,
-            },
-        },
+        fix_payload,
         expected_repository="o/r",
+        has_review_comment_hook=True,
     )
     assert fix_plan.request is not None
     assert fix_plan.request.review_comment_event == ReviewCommentWebhookEvent(

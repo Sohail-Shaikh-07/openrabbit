@@ -178,7 +178,7 @@ class WebhookEventDispatcher:
         expected_app_id: int | None = None,
     ) -> WebhookDispatchPlan:
         """Validate and map a webhook payload without performing I/O."""
-        return map_webhook_event(
+        plan = map_webhook_event(
             event_name,
             payload,
             expected_repository=self._expected_repository,
@@ -187,6 +187,38 @@ class WebhookEventDispatcher:
             ),
             has_review_comment_hook=self._on_review_comment_event is not None,
         )
+        req = plan.request
+        if req is None:
+            return plan
+        if req.installation_event is not None and self._on_installation_event is None:
+            return WebhookDispatchPlan(
+                repository=plan.repository,
+                request=None,
+                reason="installation_handler_unconfigured",
+            )
+        if req.push_event is not None and self._on_push_event is None:
+            return WebhookDispatchPlan(
+                repository=plan.repository,
+                request=None,
+                reason="push_handler_unconfigured",
+            )
+        if req.review_thread_event is not None and self._on_review_thread_event is None:
+            return WebhookDispatchPlan(
+                repository=plan.repository,
+                request=None,
+                reason="review_thread_handler_unconfigured",
+            )
+        if (
+            req.check_run_event is not None
+            and self._on_check_run_event is None
+            and req.pr_number is None
+        ):
+            return WebhookDispatchPlan(
+                repository=plan.repository,
+                request=None,
+                reason="check_run_without_pr_ignored",
+            )
+        return plan
 
     async def dispatch(self, request: WebhookDispatchRequest) -> None:
         """Run prepared work through specialized hooks or the polling review handler."""
@@ -283,7 +315,11 @@ def map_webhook_event(
             has_review_comment_hook=has_review_comment_hook,
         )
     if event_name == "pull_request_review":
-        return _map_pull_request_review(payload, repository=repository)
+        return _map_pull_request_review(
+            payload,
+            repository=repository,
+            has_review_comment_hook=has_review_comment_hook,
+        )
     if event_name == "pull_request_review_thread":
         return _map_pull_request_review_thread(payload, repository=repository)
     if event_name in {"check_run", "check_suite"}:
@@ -475,7 +511,17 @@ def _map_pull_request_review_comment(
     )
     has_command = parse_openrabbit_command(body) is not None
     has_fix_trigger = _INLINE_FIX_TRIGGER_RE.search(body) is not None
-    if not (has_command or has_fix_trigger or (has_review_comment_hook and in_reply_to_id)):
+    if has_review_comment_hook:
+        actionable = has_command or has_fix_trigger or (in_reply_to_id is not None)
+    else:
+        if has_fix_trigger and not has_command:
+            return WebhookDispatchPlan(
+                repository=repository,
+                request=None,
+                reason="review_comment_fix_handler_unconfigured",
+            )
+        actionable = has_command
+    if not actionable:
         return WebhookDispatchPlan(
             repository=repository,
             request=None,
@@ -524,6 +570,7 @@ def _map_pull_request_review(
     payload: dict[str, object],
     *,
     repository: str,
+    has_review_comment_hook: bool = False,
 ) -> WebhookDispatchPlan:
     action = _required_action(payload)
     if action != "submitted":
@@ -559,14 +606,34 @@ def _map_pull_request_review(
     author_login = _actor_login(raw_review.get("user"), field="review.user")
     raw_body = raw_review.get("body")
     body = raw_body if isinstance(raw_body, str) else ""
-    if not body.strip() or (
-        parse_openrabbit_command(body) is None and _INLINE_FIX_TRIGGER_RE.search(body) is None
-    ):
+    if not body.strip():
         return WebhookDispatchPlan(
             repository=repository,
             request=None,
             reason="pull_request_review_without_trigger",
         )
+    has_command = parse_openrabbit_command(body) is not None
+    has_fix_trigger = _INLINE_FIX_TRIGGER_RE.search(body) is not None
+    if has_review_comment_hook:
+        if not (has_command or has_fix_trigger):
+            return WebhookDispatchPlan(
+                repository=repository,
+                request=None,
+                reason="pull_request_review_without_trigger",
+            )
+    else:
+        if has_fix_trigger and not has_command:
+            return WebhookDispatchPlan(
+                repository=repository,
+                request=None,
+                reason="pull_request_review_fix_handler_unconfigured",
+            )
+        if not has_command:
+            return WebhookDispatchPlan(
+                repository=repository,
+                request=None,
+                reason="pull_request_review_without_trigger",
+            )
 
     installation_id = _optional_installation_id(payload)
     event = ReviewCommentWebhookEvent(
