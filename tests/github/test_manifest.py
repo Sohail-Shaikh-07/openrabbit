@@ -265,3 +265,44 @@ def test_github_app_setup_requires_operator_token_when_configured(tmp_path: Path
     loaded = creds_store.load()
     assert loaded is not None
     assert loaded.app_id == 888
+
+
+def test_github_webhook_uses_persisted_manifest_secret(tmp_path: Path) -> None:
+    import hashlib
+    import hmac
+
+    from configs import WebhookSettings
+
+    creds_store = GitHubAppCredentialsStore(tmp_path / ".openrabbit" / "github_app.json")
+    creds_store.save(
+        GitHubAppCredentials(
+            app_id=999,
+            slug="openrabbit-wh",
+            name="OpenRabbit WH",
+            client_id="Iv1.999",
+            client_secret="sec-wh",
+            webhook_secret="persisted-wh-secret",
+            pem="PEM-WH",
+            html_url="https://github.com/apps/openrabbit-wh",
+            owner_login="Sohail-Shaikh-07",
+        )
+    )
+    app = create_app(
+        Settings(webhook=WebhookSettings(enabled=True)),
+        app_credentials_store=creds_store,
+    )
+    client = TestClient(app)
+
+    body = json.dumps({"action": "opened"}).encode("utf-8")
+    sig = "sha256=" + hmac.new(b"persisted-wh-secret", body, hashlib.sha256).hexdigest()
+    resp = client.post(
+        "/webhooks/github",
+        content=body,
+        headers={
+            "x-hub-signature-256": sig,
+            "x-github-event": "pull_request",
+            "x-github-delivery": "deliv-1",
+            "content-type": "application/json",
+        },
+    )
+    assert resp.status_code == 202

@@ -242,7 +242,12 @@ def create_app(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="GitHub webhook mode is disabled.",
             )
-        if not webhook_secret:
+        effective_secret: str | bytes | None = webhook_secret
+        if not effective_secret:
+            stored_creds = creds_store.load()
+            if stored_creds is not None and stored_creds.webhook_secret:
+                effective_secret = stored_creds.webhook_secret
+        if not effective_secret:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="GitHub webhook secret is unavailable.",
@@ -258,7 +263,7 @@ def create_app(
         )
 
         signature = request.headers.get("x-hub-signature-256")
-        if not verify_github_webhook_signature(payload, signature, webhook_secret):
+        if not verify_github_webhook_signature(payload, signature, effective_secret):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="GitHub webhook signature is invalid.",

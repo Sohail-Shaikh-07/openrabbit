@@ -303,9 +303,8 @@ class GitHubAppCredentialsStore:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         if not overwrite and self._path.exists():
             raise FileExistsError("GitHub App credentials already exist.")
-        tmp = self._path.with_suffix(".json.tmp")
+        tmp = self._path.with_name(f"{self._path.name}.{secrets.token_hex(16)}.tmp")
         payload = json.dumps(credentials.to_storage_dict(), indent=2)
-        tmp.unlink(missing_ok=True)
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
