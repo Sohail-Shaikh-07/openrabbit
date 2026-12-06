@@ -5,9 +5,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from agents.prompting import estimate_prompt_tokens, format_prompt_diff
+from agents.prompting import (
+    estimate_prompt_tokens,
+    format_changed_line_evidence,
+    format_prompt_diff,
+)
+from knowledge.context_packing import DEFAULT_SOURCE_TOKEN_BUDGETS
 
 _LOCAL_PROVIDERS: frozenset[str] = frozenset({"ollama", "vllm"})
+_TEMPLATE_AND_OUTPUT_RESERVE_TOKENS = 1200
+_AUXILIARY_CONTEXT_RESERVE_TOKENS = (
+    DEFAULT_SOURCE_TOKEN_BUDGETS["rag"]
+    + DEFAULT_SOURCE_TOKEN_BUDGETS["connector"]
+    + DEFAULT_SOURCE_TOKEN_BUDGETS["memory"]
+    + DEFAULT_SOURCE_TOKEN_BUDGETS["linked_issue"]
+    + DEFAULT_SOURCE_TOKEN_BUDGETS["quality"]
+)
 
 _DEFAULT_HOSTED_USD_PER_1K_TOKENS: dict[str, float] = {
     "budget": 0.0005,
@@ -96,9 +109,16 @@ def estimate_pr_review_budget(
 ) -> ReviewBudgetCheck:
     """Estimate total tokens and USD cost before dispatching review agents."""
     diff_text = format_prompt_diff(pr_payload)
+    evidence_text = format_changed_line_evidence(pr_payload)
     diff_tokens = estimate_prompt_tokens(diff_text)
-    # Include prompt instructions + retrieved context + expected JSON response per agent pass.
-    per_pass_tokens = diff_tokens + 900
+    evidence_tokens = estimate_prompt_tokens(evidence_text)
+    # Account for diff, changed-line evidence, packed auxiliary context budgets, and completion reserve.
+    per_pass_tokens = (
+        diff_tokens
+        + evidence_tokens
+        + _AUXILIARY_CONTEXT_RESERVE_TOKENS
+        + _TEMPLATE_AND_OUTPUT_RESERVE_TOKENS
+    )
     passes = max(1, agent_count) + (1 if profile.llm_critic else 0)
     estimated_tokens = per_pass_tokens * passes
 

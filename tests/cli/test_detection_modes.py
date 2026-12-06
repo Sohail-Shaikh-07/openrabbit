@@ -149,3 +149,59 @@ async def test_run_agent_review_skips_when_token_cap_exceeded() -> None:
     assert "max_tokens_per_pr" in result.budget_skip_reason
     assert result.agent_results == []
     assert result.ranked_findings == []
+
+
+@pytest.mark.asyncio
+async def test_run_review_skips_memory_persistence_when_budget_skipped(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from cli.commands.review import run_review
+    from configs.schema import MemorySettings, RepositorySettings
+
+    pr = _pr_payload("+" + ("a" * 10000))
+    pr.number = 42
+    pr.head_sha = "deadbeef1234"
+    pr.pull_request = SimpleNamespace(title="Huge PR", state="open")
+    pr.commits = []
+    pr.linked_issues = []
+
+    handle = MagicMock()
+    handle.full_name = "owner/repo"
+    handle.owner = "owner"
+    handle.repo = "repo"
+    handle.get_file_text = AsyncMock(return_value=None)
+
+    client = MagicMock()
+    client.aclose = AsyncMock()
+    monkeypatch.setattr("cli.commands.review.GitHubClient.from_settings", lambda *a, **kw: client)
+    monkeypatch.setattr(
+        "cli.commands.review.RepositoryHandle.from_full_name", lambda *a, **kw: handle
+    )
+
+    parser = MagicMock()
+    parser.parse = AsyncMock(return_value=pr)
+    monkeypatch.setattr("cli.commands.review.PullRequestParser", lambda *a, **kw: parser)
+
+    memory_store = MagicMock()
+    memory_store.load_pr_history.return_value = None
+
+    settings = Settings(
+        repository=RepositorySettings(target="owner/repo"),
+        memory=MemorySettings(enabled=True, path=str(tmp_path / "memory.db")),
+        review=ReviewSettings(detection_mode="balanced", max_tokens_per_pr=1000),
+    )
+
+    summary = await run_review(
+        settings,
+        number=42,
+        dry_run=False,
+        memory_store=memory_store,
+        context_loader=AsyncMock(return_value=None),
+    )
+
+    assert summary["budget_skipped"] is True
+    assert summary["publish_status"] == "budget_skipped"
+    memory_store.record_review.assert_not_called()
