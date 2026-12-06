@@ -136,6 +136,51 @@ async def test_run_index_returns_summary_counts(scaffold_repo: Path) -> None:
 
     assert result.files_scanned > 0
     assert result.chunks_indexed >= 1
+    assert result.symbols_indexed >= 1
+
+
+@pytest.mark.asyncio
+async def test_run_index_persists_code_graph_and_enriches_chunk_metadata(
+    scaffold_repo: Path,
+) -> None:
+    _write_python(
+        scaffold_repo,
+        "src/auth.py",
+        "def decode_token(raw: str) -> dict:\n    if not raw:\n        raise ValueError('empty')\n    return {}\n",
+    )
+    _write_python(
+        scaffold_repo,
+        "src/api.py",
+        "from auth import decode_token\n\ndef handle(req: str) -> dict:\n    return decode_token(req)\n",
+    )
+    store = _mock_store()
+
+    result = await run_index(scaffold_repo, store=store, engine=_mock_engine())
+
+    assert result.symbols_indexed == 2
+    assert result.imports_indexed == 1
+    assert (scaffold_repo / ".openrabbit" / "code_graph.db").is_file()
+
+    func_items = [
+        item
+        for call in store.upsert.call_args_list
+        if call.kwargs["collection"] == COLLECTION_FUNCTIONS
+        for item in call.kwargs["items"]
+    ]
+    by_name = {item.chunk.name: item.chunk.metadata for item in func_items}
+    assert "decode_token" in by_name["handle"]["callees"]
+    assert "ValueError" in by_name["decode_token"]["error_contracts"]
+    assert "def decode_token" in by_name["decode_token"]["signature"]
+
+    # Second run must not scan .openrabbit/code_graph.db as a rules document.
+    store2 = _mock_store()
+    await run_index(scaffold_repo, store=store2, engine=_mock_engine())
+    upserted_paths = {
+        item.chunk.source_path.as_posix()
+        for call in store2.upsert.call_args_list
+        for item in call.kwargs["items"]
+    }
+    assert ".openrabbit/code_graph.db" not in upserted_paths
 
 
 @pytest.mark.asyncio
