@@ -13,8 +13,9 @@ from agents.critic import (
     SelfReflectionCritic,
     compute_confidence_assessment,
 )
-from agents.factory import build_review_agents
+from agents.factory import build_llm_client, build_review_agents
 from agents.models import AgentResult, ReviewState
+from cli.commands.detection_modes import estimate_pr_review_budget, resolve_detection_profile
 from configs.settings import Settings
 from ranking.grounding import filter_grounded_findings
 from ranking.ranker import CommentRanker, RankedFinding
@@ -31,6 +32,11 @@ class ReviewPipelineResult:
     skipped_paths: list[dict[str, str]] | None = None
     critic_report: CriticReport | None = None
     confidence_score: ConfidenceAssessment | None = None
+    detection_mode: str = "balanced"
+    budget_skipped: bool = False
+    budget_skip_reason: str | None = None
+    estimated_tokens: int = 0
+    estimated_cost_usd: float = 0.0
 
     @property
     def skipped_paths_count(self) -> int:
@@ -55,12 +61,23 @@ async def run_agent_review(
     env: dict[str, str] | None = None,
     ranker: CommentRanker | None = None,
     critic: SelfReflectionCritic | None = None,
+    detection_mode: str | None = None,
 ) -> ReviewPipelineResult:
     """Run configured review agents for *pr_payload*, verify via critic, and rank."""
+    effective_mode = detection_mode or (
+        settings.review.detection_mode if settings is not None else "balanced"
+    )
+    profile = resolve_detection_profile(effective_mode)
+
+    explicit_agents = agents is not None
     if agents is None:
         if settings is None:
             raise ValueError("settings are required when agents are not provided")
         agents = build_review_agents(settings, env=env)
+
+    if profile.single_pass_only and not explicit_agents and len(agents) > 1:
+        bug_agents = [agent for agent in agents if agent.name == "bug_detection"]
+        agents = bug_agents[:1] if bug_agents else agents[:1]
 
     effective_payload = pr_payload
     skipped_paths: list[dict[str, str]] = []
@@ -71,6 +88,40 @@ async def run_agent_review(
         effective_payload = control_result.filtered_payload
         skipped_paths = [item.as_dict() for item in control_result.skipped_paths]
 
+    budget = estimate_pr_review_budget(
+        effective_payload,
+        profile=profile,
+        provider=(settings.model.provider if settings is not None else "ollama"),
+        agent_count=len(agents),
+        max_tokens_per_pr=(settings.review.max_tokens_per_pr if settings is not None else None),
+        max_cost_per_pr_usd=(settings.review.max_cost_per_pr_usd if settings is not None else None),
+    )
+    if not budget.allowed:
+        return ReviewPipelineResult(
+            agent_results=[],
+            ranked_findings=[],
+            dropped_findings_count=0,
+            skipped_paths=skipped_paths,
+            critic_report=None,
+            confidence_score=None,
+            detection_mode=profile.mode,
+            budget_skipped=True,
+            budget_skip_reason=budget.exceeded_reason,
+            estimated_tokens=budget.estimated_tokens,
+            estimated_cost_usd=budget.estimated_cost_usd,
+        )
+
+    effective_critic = critic
+    if effective_critic is None and profile.llm_critic and settings is not None:
+        api_key = (
+            settings.resolved_model_api_key(env=env)
+            if settings.model.provider != "ollama"
+            else None
+        )
+        effective_critic = SelfReflectionCritic(
+            llm_client=build_llm_client(settings.model, api_key=api_key),
+        )
+
     state: ReviewState = {
         "pr_payload": effective_payload,
         "retrieval_result": retrieval_result,
@@ -79,7 +130,11 @@ async def run_agent_review(
         "agent_results": [],
         "error": None,
     }
-    compiled = CoordinatorGraph(agents=agents, critic=critic).compile()
+    compiled = CoordinatorGraph(
+        agents=agents,
+        critic=effective_critic,
+        max_concurrency=profile.max_concurrency,
+    ).compile()
     result = await compiled.ainvoke(state)
     agent_results = list(result.get("agent_results") or [])
     critic_report = result.get("critic_report")
@@ -111,4 +166,9 @@ async def run_agent_review(
         skipped_paths=skipped_paths,
         critic_report=critic_report,
         confidence_score=confidence,
+        detection_mode=profile.mode,
+        budget_skipped=False,
+        budget_skip_reason=None,
+        estimated_tokens=budget.estimated_tokens,
+        estimated_cost_usd=budget.estimated_cost_usd,
     )

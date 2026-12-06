@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from agents.critic import compute_confidence_assessment
+from cli.commands.detection_modes import resolve_detection_profile
 from cli.commands.history import load_pr_history
 from cli.commands.review_context import (
     filter_model_review_context,
@@ -120,6 +121,11 @@ async def run_review(
     ranked: list[RankedFinding] = []
     dropped_findings_count = 0
     critic_dropped_count = 0
+    active_detection_mode = settings.review.detection_mode
+    budget_skipped = False
+    budget_skip_reason: str | None = None
+    estimated_tokens = 0
+    estimated_cost_usd = 0.0
     retrieval_result: Any | None = None
     memory_enabled = settings.memory.enabled
     memory_comparison: FindingComparison | None = None
@@ -150,6 +156,7 @@ async def run_review(
             )
 
     if run_agents:
+        detection_profile = resolve_detection_profile(settings.review.detection_mode)
         try:
             if context_loader is not None:
                 retrieval_result = await context_loader(payload)
@@ -157,6 +164,7 @@ async def run_review(
                 retrieval_result = await _load_review_context(
                     payload,
                     workspace=settings.resolved_workspace_root(),
+                    graph_max_hops=detection_profile.graph_max_hops,
                 )
         except Exception as exc:
             _log.warning(
@@ -210,6 +218,13 @@ async def run_review(
         ranked = pipeline_result.ranked_findings
         dropped_findings_count = pipeline_result.dropped_findings_count
         critic_dropped_count = pipeline_result.critic_dropped_count
+        active_detection_mode = getattr(
+            pipeline_result, "detection_mode", settings.review.detection_mode
+        )
+        budget_skipped = bool(getattr(pipeline_result, "budget_skipped", False))
+        budget_skip_reason = getattr(pipeline_result, "budget_skip_reason", None)
+        estimated_tokens = int(getattr(pipeline_result, "estimated_tokens", 0) or 0)
+        estimated_cost_usd = float(getattr(pipeline_result, "estimated_cost_usd", 0.0) or 0.0)
         if agent_runner is not None:
             ranked, skipped_findings = _exclude_skipped_ranked(
                 ranked,
@@ -224,7 +239,7 @@ async def run_review(
         if pipeline_result.skipped_paths is not None:
             skipped_paths = pipeline_result.skipped_paths
     context_loaded = _has_retrieval_context(retrieval_result)
-    if memory_enabled and memory_store_for_run is not None:
+    if memory_enabled and memory_store_for_run is not None and not budget_skipped:
         try:
             memory_comparison = compare_with_history_compat(
                 memory_store_for_run,
@@ -244,8 +259,10 @@ async def run_review(
 
     publish_ranked = _publishable_ranked(ranked, mode=review_mode, comparison=memory_comparison)
     comments_posted = False
-    publish_status = "dry_run" if dry_run else "no_findings"
-    if not dry_run and publish_ranked:
+    publish_status = (
+        "budget_skipped" if budget_skipped else ("dry_run" if dry_run else "no_findings")
+    )
+    if not dry_run and not budget_skipped and publish_ranked:
         await _publish_review(
             settings,
             env=env,
@@ -257,10 +274,10 @@ async def run_review(
         )
         comments_posted = True
         publish_status = "posted"
-    elif not dry_run and ranked and review_mode is ReviewMode.INCREMENTAL:
+    elif not dry_run and not budget_skipped and ranked and review_mode is ReviewMode.INCREMENTAL:
         publish_status = "no_new_findings"
 
-    if memory_enabled:
+    if memory_enabled and not budget_skipped:
         try:
             store = (
                 memory_store_for_run
@@ -316,6 +333,11 @@ async def run_review(
         "commits": len(original_payload.commits),
         "dry_run": dry_run,
         "mode": review_mode.value,
+        "detection_mode": active_detection_mode,
+        "budget_skipped": budget_skipped,
+        "budget_skip_reason": budget_skip_reason,
+        "estimated_tokens": estimated_tokens,
+        "estimated_cost_usd": estimated_cost_usd,
         "findings_count": len(ranked),
         "published_findings_count": 0 if dry_run else len(publish_ranked),
         "dropped_findings_count": dropped_findings_count,
@@ -750,6 +772,7 @@ async def _load_review_context(
     pr_payload: Any,
     *,
     workspace: Path | None = None,
+    graph_max_hops: int = 2,
 ) -> Any:
     """Load repository-aware RAG and CodeGraph context for *pr_payload*.
 
@@ -768,6 +791,7 @@ async def _load_review_context(
             engine=EmbeddingEngine(),
             store=store,
             workspace_root=workspace,
+            graph_max_hops=graph_max_hops,
         )
         return await retriever.retrieve(pr_payload)
     except Exception as exc:
