@@ -4,6 +4,7 @@ All notable changes to OpenRabbit are documented in this file.
 
 ## Unreleased
 
+- Added GitHub App RS256 JWT signing, cached installation access token minting (`github_.app_auth`), and `GitHubClient.from_app_installation` / `resolve_from_settings` support alongside PAT mode (`OP-177`).
 - Added 1-click GitHub App Manifest registration (`github_.manifest` and FastAPI `/github-app/setup`, `/github-app/manifest`, `/github-app/callback`, `/github-app/status`) with single-use CSRF state validation and secret-safe `.openrabbit/github_app.json` persistence.
 
 ## v2.0.0 - 2026-12-06

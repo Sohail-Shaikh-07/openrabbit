@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+from github_.app_auth import (
+    GitHubAppConfigError,
+    GitHubAppInstallationAuth,
+    GitHubAppTokenError,
+    InstallationAccessToken,
+    generate_app_jwt,
+    mint_installation_access_token,
+)
 from github_.client import (
     DEFAULT_BASE_URL,
     GitHubAPIError,
@@ -93,15 +101,19 @@ __all__ = [
     "FileCommandStateStore",
     "FileStateStore",
     "GitHubAPIError",
+    "GitHubAppConfigError",
     "GitHubAppCredentials",
     "GitHubAppCredentialsStore",
+    "GitHubAppInstallationAuth",
     "GitHubAppManifestConfig",
+    "GitHubAppTokenError",
     "GitHubAuthError",
     "GitHubClient",
     "Handler",
     "Hunk",
     "InMemoryCommandStateStore",
     "InMemoryStateStore",
+    "InstallationAccessToken",
     "Issue",
     "IssueComment",
     "Label",
@@ -135,9 +147,11 @@ __all__ = [
     "User",
     "build_github_app_manifest",
     "exchange_manifest_code",
+    "generate_app_jwt",
     "github_manifest_target_url",
     "is_webhook_event_allowed",
     "is_webhook_payload_within_limit",
+    "mint_installation_access_token",
     "parse_openrabbit_command",
     "parse_patch",
     "render_manifest_registration_page",
