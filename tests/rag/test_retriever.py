@@ -130,6 +130,7 @@ def test_all_four_dimensions_exist() -> None:
     assert "architecture" in names
     assert "performance" in names
     assert "tests" in names
+    assert "bugs" in names
 
 
 # ---------------------------------------------------------------------------
@@ -606,6 +607,122 @@ async def test_retrieve_deduplicates_results_by_payload_name() -> None:
     result = await retriever.retrieve(pr)
 
     # After dedup, the same name should appear at most once per dimension.
-    for hits in [result.security, result.architecture, result.performance, result.tests]:
+    for hits in [
+        result.security,
+        result.architecture,
+        result.performance,
+        result.tests,
+        result.bugs,
+    ]:
         names = [h["payload"]["name"] for h in hits if h.get("payload", {}).get("name")]
         assert len(names) == len(set(names))
+
+
+@pytest.mark.asyncio
+async def test_retrieve_populates_bugs_dimension_from_code_graph_even_without_qdrant(
+    tmp_path,
+) -> None:
+    from types import SimpleNamespace
+
+    from rag.code_graph import CodeGraphStore
+
+    auth = tmp_path / "src" / "auth.py"
+    auth.parent.mkdir(parents=True, exist_ok=True)
+    auth.write_text(
+        "def verify_token(token: str) -> dict:\n    if not token:\n        raise ValueError('missing')\n    return {'sub': token}\n",
+        encoding="utf-8",
+    )
+    api = tmp_path / "src" / "api.py"
+    api.write_text(
+        "from auth import verify_token\n\ndef handle_request(hdr: str) -> str:\n    user = verify_token(hdr)\n    return user['sub']\n",
+        encoding="utf-8",
+    )
+    CodeGraphStore.for_repository(tmp_path).sync_repository(tmp_path)
+
+    store = _mock_store()
+    store.has_any_collection.return_value = False
+    retriever = ContextRetriever(
+        engine=_mock_engine(),
+        store=store,
+        workspace_root=tmp_path,
+    )
+    pr = SimpleNamespace(
+        pull_request=SimpleNamespace(title="Update verify_token", body="Return None when invalid"),
+        files=[
+            SimpleNamespace(
+                path="src/auth.py",
+                hunks=[
+                    SimpleNamespace(
+                        new_start=1,
+                        lines=[
+                            SimpleNamespace(
+                                kind="addition",
+                                text="def verify_token(token: str) -> dict | None:",
+                            )
+                        ],
+                    )
+                ],
+            )
+        ],
+    )
+
+    result = await retriever.retrieve(pr)
+
+    assert len(result.bugs) >= 1
+    assert any(hit["payload"]["name"] == "handle_request" for hit in result.bugs)
+    assert result.bugs[0]["payload"]["retrieval_reason"] == "call_graph_caller"
+    assert result.diagnostics["retriever"]["available"] is True
+    assert result.diagnostics["retriever"]["dimensions"]["bugs"]["selected_items"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_bug_detection_agent_consumes_bugs_dimension_first() -> None:
+    from agents.bugs import BugDetectionAgent
+
+    captured: list[str] = []
+
+    class FakeClient:
+        async def generate(self, prompt: str) -> str:
+            captured.append(prompt)
+            return '{"findings": []}'
+
+    retrieval = RetrievalResult(
+        bugs=[
+            {
+                "id": "caller:src/api.py::handle_request:3:0",
+                "score": 0.96,
+                "payload": {
+                    "source_path": "src/api.py",
+                    "name": "handle_request",
+                    "kind": "call_graph_caller",
+                    "retrieval_reason": "call_graph_caller",
+                    "text": "Upstream caller handle_request (src/api.py:3) indexes user['sub'] without None check.",
+                },
+            }
+        ]
+    )
+    agent = BugDetectionAgent(client=FakeClient())  # type: ignore[arg-type]
+    await agent.run(
+        {
+            "pr_payload": SimpleNamespace_pr(),
+            "retrieval_result": retrieval,
+            "pr_history": None,
+            "quality_results": [],
+            "agent_results": [],
+            "error": None,
+        }
+    )
+
+    assert captured
+    assert "handle_request" in captured[0]
+    assert "user['sub'] without None check" in captured[0]
+
+
+def SimpleNamespace_pr():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        number=1,
+        diff="--- a/src/auth.py\n+++ b/src/auth.py\n@@ -1 +1 @@\n+def verify_token(token: str) -> dict | None:",
+        files=[],
+    )

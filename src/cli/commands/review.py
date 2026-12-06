@@ -150,9 +150,14 @@ async def run_review(
             )
 
     if run_agents:
-        loader = context_loader or _load_review_context
         try:
-            retrieval_result = await loader(payload)
+            if context_loader is not None:
+                retrieval_result = await context_loader(payload)
+            else:
+                retrieval_result = await _load_review_context(
+                    payload,
+                    workspace=settings.resolved_workspace_root(),
+                )
         except Exception as exc:
             _log.warning(
                 "review.context_failed",
@@ -741,11 +746,16 @@ def _publishable_ranked(
     return [rf for rf in ranked if fingerprint_finding(rf.finding) in publishable_fingerprints]
 
 
-async def _load_review_context(pr_payload: Any) -> Any:
-    """Load repository-aware RAG context for *pr_payload*.
+async def _load_review_context(
+    pr_payload: Any,
+    *,
+    workspace: Path | None = None,
+) -> Any:
+    """Load repository-aware RAG and CodeGraph context for *pr_payload*.
 
     The underlying retriever catches Qdrant/index/embedding errors and returns
-    an empty result, so review execution can continue with the diff alone.
+    an empty result (with any available CodeGraph impact hits), so review
+    execution can continue with the diff alone.
     """
     store: Any | None = None
     try:
@@ -754,7 +764,11 @@ async def _load_review_context(pr_payload: Any) -> Any:
         from rag.vector_store import VectorStore
 
         store = VectorStore()
-        retriever = ContextRetriever(engine=EmbeddingEngine(), store=store)
+        retriever = ContextRetriever(
+            engine=EmbeddingEngine(),
+            store=store,
+            workspace_root=workspace,
+        )
         return await retriever.retrieve(pr_payload)
     except Exception as exc:
         _log.warning(
@@ -778,7 +792,7 @@ async def _load_review_context(pr_payload: Any) -> Any:
 def _has_retrieval_context(retrieval_result: Any | None) -> bool:
     if retrieval_result is None:
         return False
-    for dimension in ("security", "architecture", "performance", "tests"):
+    for dimension in ("security", "architecture", "performance", "tests", "bugs"):
         value = getattr(retrieval_result, dimension, None)
         if isinstance(value, list) and value:
             return True
