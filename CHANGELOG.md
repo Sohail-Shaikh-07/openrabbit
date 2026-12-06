@@ -4,6 +4,8 @@ All notable changes to OpenRabbit are documented in this file.
 
 ## Unreleased
 
+- Added 1-click GitHub App Manifest registration (`github_.manifest` and FastAPI `/github-app/setup`, `/github-app/manifest`, `/github-app/callback`, `/github-app/status`) with single-use CSRF state validation and secret-safe `.openrabbit/github_app.json` persistence.
+
 ## v2.0.0 - 2026-12-06
 
 OpenRabbit v2.0.0 ships the Next-Gen Core Engine: true parallel LangGraph multi-agent fan-out, a Self-Reflection Critic verifier with 0-5 PR Confidence Scoring, 12-language Tree-sitter AST chunking and symbol extraction, an incremental Codebase Symbol/Call/Import Dependency Graph, a dedicated `bugs` RAG retrieval dimension, Macroscope-style Detection Modes (`budget`, `balanced`, `precise`, `ultra`) with per-PR budget caps, native Anthropic/Gemini/vLLM/LiteLLM adapters with usage telemetry, and dual async SQLite/PostgreSQL persistence with a background worker queue.

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 from importlib.metadata import PackageNotFoundError, version
-from typing import Literal
+from typing import Any, Literal
 
+import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, status
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from api.delivery_state import (
@@ -23,13 +26,24 @@ from api.dispatch import (
 )
 from configs import Settings
 from github_ import (
+    GitHubAppCredentialsStore,
+    GitHubAppManifestConfig,
+    ManifestExchangeError,
+    ManifestStateStore,
+    build_github_app_manifest,
+    exchange_manifest_code,
     is_webhook_event_allowed,
     is_webhook_payload_within_limit,
+    render_manifest_registration_page,
     verify_github_webhook_signature,
 )
 
 HEALTH_PATH = "/health"
 GITHUB_WEBHOOK_PATH = "/webhooks/github"
+GITHUB_APP_SETUP_PATH = "/github-app/setup"
+GITHUB_APP_MANIFEST_PATH = "/github-app/manifest"
+GITHUB_APP_CALLBACK_PATH = "/github-app/callback"
+GITHUB_APP_STATUS_PATH = "/github-app/status"
 MAX_DELIVERY_ID_LENGTH = 128
 
 _LOGGER = logging.getLogger(__name__)
@@ -60,6 +74,10 @@ def create_app(
     webhook_secret: str | bytes | None = None,
     dispatcher: WebhookEventDispatcher | None = None,
     delivery_store: SQLiteDeliveryStateStore | None = None,
+    app_credentials_store: GitHubAppCredentialsStore | None = None,
+    manifest_state_store: ManifestStateStore | None = None,
+    manifest_base_url: str | None = None,
+    manifest_http_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Create an application bound to validated OpenRabbit settings."""
     app = FastAPI(
@@ -70,12 +88,88 @@ def create_app(
         openapi_url=None,
     )
 
+    creds_store = app_credentials_store or GitHubAppCredentialsStore(
+        settings.resolved_workspace_root() / ".openrabbit" / "github_app.json"
+    )
+    state_store = manifest_state_store or ManifestStateStore()
+
     @app.get(HEALTH_PATH, response_model=HealthResponse)
     async def health() -> HealthResponse:
         return HealthResponse(
             version=app.version,
             webhook_enabled=settings.webhook.enabled,
         )
+
+    @app.get(GITHUB_APP_MANIFEST_PATH)
+    async def github_app_manifest(
+        request: Request,
+        org: str | None = None,
+        name: str = "OpenRabbit Code Reviewer",
+    ) -> dict[str, Any]:
+        base = manifest_base_url or str(request.base_url).rstrip("/")
+        config = GitHubAppManifestConfig(
+            base_url=base,
+            app_name=name,
+            organization=org,
+        )
+        return build_github_app_manifest(config)
+
+    @app.get(GITHUB_APP_SETUP_PATH, response_class=HTMLResponse)
+    async def github_app_setup(
+        request: Request,
+        org: str | None = None,
+        name: str = "OpenRabbit Code Reviewer",
+    ) -> HTMLResponse:
+        base = manifest_base_url or str(request.base_url).rstrip("/")
+        config = GitHubAppManifestConfig(
+            base_url=base,
+            app_name=name,
+            organization=org,
+        )
+        state = state_store.issue()
+        return HTMLResponse(content=render_manifest_registration_page(config, state=state))
+
+    @app.get(GITHUB_APP_CALLBACK_PATH, response_class=HTMLResponse)
+    async def github_app_callback(
+        code: str | None = None,
+        state: str | None = None,
+    ) -> HTMLResponse:
+        if not state_store.consume(state):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired GitHub App registration state.",
+            )
+        if not code or not code.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing GitHub App manifest conversion code.",
+            )
+        try:
+            credentials = await exchange_manifest_code(
+                code,
+                transport=manifest_http_transport,
+            )
+        except ManifestExchangeError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=str(exc),
+            ) from exc
+        creds_store.save(credentials)
+        summary = credentials.public_summary()
+        app_slug = html.escape(str(summary["slug"]))
+        app_id = html.escape(str(summary["app_id"]))
+        return HTMLResponse(
+            content=(
+                "<!DOCTYPE html><html lang='en'><body>"
+                "<h1>OpenRabbit GitHub App Registered</h1>"
+                f"<p>App <strong>{app_slug}</strong> (ID {app_id}) is saved locally.</p>"
+                "</body></html>"
+            )
+        )
+
+    @app.get(GITHUB_APP_STATUS_PATH)
+    async def github_app_status() -> dict[str, Any]:
+        return creds_store.load_summary()
 
     @app.post(
         GITHUB_WEBHOOK_PATH,

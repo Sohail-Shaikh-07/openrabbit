@@ -9,6 +9,19 @@ from github_.client import (
     GitHubClient,
 )
 from github_.diff import DiffLine, Hunk, LineKind, parse_patch
+from github_.manifest import (
+    GITHUB_APP_MANIFEST_EVENTS,
+    GITHUB_APP_MANIFEST_PERMISSIONS,
+    GitHubAppCredentials,
+    GitHubAppCredentialsStore,
+    GitHubAppManifestConfig,
+    ManifestExchangeError,
+    ManifestStateStore,
+    build_github_app_manifest,
+    exchange_manifest_code,
+    github_manifest_target_url,
+    render_manifest_registration_page,
+)
 from github_.models import (
     Branch,
     BranchCommit,
@@ -65,6 +78,8 @@ from github_.webhooks import (
 
 __all__ = [
     "DEFAULT_BASE_URL",
+    "GITHUB_APP_MANIFEST_EVENTS",
+    "GITHUB_APP_MANIFEST_PERMISSIONS",
     "GITHUB_SIGNATURE_PREFIX",
     "Branch",
     "BranchCommit",
@@ -78,6 +93,9 @@ __all__ = [
     "FileCommandStateStore",
     "FileStateStore",
     "GitHubAPIError",
+    "GitHubAppCredentials",
+    "GitHubAppCredentialsStore",
+    "GitHubAppManifestConfig",
     "GitHubAuthError",
     "GitHubClient",
     "Handler",
@@ -90,6 +108,8 @@ __all__ = [
     "LineKind",
     "LinkedIssue",
     "LinkedIssueReference",
+    "ManifestExchangeError",
+    "ManifestStateStore",
     "ParsedFile",
     "PollEvent",
     "PollState",
@@ -113,9 +133,13 @@ __all__ = [
     "SeenPullRequest",
     "StateStore",
     "User",
+    "build_github_app_manifest",
+    "exchange_manifest_code",
+    "github_manifest_target_url",
     "is_webhook_event_allowed",
     "is_webhook_payload_within_limit",
     "parse_openrabbit_command",
     "parse_patch",
+    "render_manifest_registration_page",
     "verify_github_webhook_signature",
 ]
