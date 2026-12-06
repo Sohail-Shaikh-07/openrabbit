@@ -17,7 +17,8 @@ dist
 .idea
 .vscode
 
-# Local-only planning artifacts that must never end up in the image.
+# Local-only planning artifacts and reference clones that must never end up in the image.
 .agent
 claude.md
 CLAUDE.md
+reference

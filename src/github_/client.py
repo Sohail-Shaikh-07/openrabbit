@@ -28,6 +28,11 @@ from cli.logging import get_logger
 from configs.settings import Settings
 from github_.models import (
     Branch,
+    CheckRun,
+    CheckRunAction,
+    CheckRunConclusion,
+    CheckRunOutput,
+    CheckRunStatus,
     Issue,
     IssueComment,
     Label,
@@ -87,6 +92,7 @@ _PR_REVIEW_COMMENTS = TypeAdapter(list[PullRequestReviewComment])
 _ISSUE_COMMENTS = TypeAdapter(list[IssueComment])
 _LABELS = TypeAdapter(list[Label])
 _ISSUES = TypeAdapter(list[Issue])
+_CHECK_RUNS = TypeAdapter(list[CheckRun])
 
 
 class GitHubClient:
@@ -487,6 +493,134 @@ class GitHubClient:
             json={"body": body},
         )
         return IssueComment.model_validate(data)
+
+    async def create_check_run(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        name: str,
+        head_sha: str,
+        status: CheckRunStatus = "in_progress",
+        conclusion: CheckRunConclusion | None = None,
+        details_url: str | None = None,
+        external_id: str | None = None,
+        started_at: str | None = None,
+        completed_at: str | None = None,
+        output: CheckRunOutput | None = None,
+        actions: list[CheckRunAction] | None = None,
+    ) -> CheckRun:
+        if status == "completed" and conclusion is None:
+            raise ValueError("conclusion is required when check run status is 'completed'")
+        if status != "completed" and conclusion is not None:
+            raise ValueError("conclusion may only be provided when status is 'completed'")
+        if output is not None and len(output.annotations) > 50:
+            raise ValueError("GitHub Check Runs API accepts at most 50 annotations per request")
+
+        payload: dict[str, Any] = {
+            "name": name,
+            "head_sha": head_sha,
+            "status": status,
+        }
+        if conclusion is not None:
+            payload["conclusion"] = conclusion
+        if details_url is not None:
+            payload["details_url"] = details_url
+        if external_id is not None:
+            payload["external_id"] = external_id
+        if started_at is not None:
+            payload["started_at"] = started_at
+        if completed_at is not None:
+            payload["completed_at"] = completed_at
+        if output is not None:
+            payload["output"] = output.model_dump(exclude_none=True)
+        if actions:
+            payload["actions"] = [a.model_dump(exclude_none=True) for a in actions[:3]]
+
+        data = await self._request(
+            "POST",
+            f"/repos/{owner}/{repo}/check-runs",
+            json=payload,
+        )
+        return CheckRun.model_validate(data)
+
+    async def update_check_run(
+        self,
+        owner: str,
+        repo: str,
+        check_run_id: int,
+        *,
+        name: str | None = None,
+        status: CheckRunStatus | None = None,
+        conclusion: CheckRunConclusion | None = None,
+        details_url: str | None = None,
+        external_id: str | None = None,
+        completed_at: str | None = None,
+        output: CheckRunOutput | None = None,
+        actions: list[CheckRunAction] | None = None,
+    ) -> CheckRun:
+        if status == "completed" and conclusion is None:
+            raise ValueError("conclusion is required when check run status is 'completed'")
+        if status is not None and status != "completed" and conclusion is not None:
+            raise ValueError("conclusion may only be provided when status is 'completed'")
+        if output is not None and len(output.annotations) > 50:
+            raise ValueError("GitHub Check Runs API accepts at most 50 annotations per request")
+
+        payload: dict[str, Any] = {}
+        if name is not None:
+            payload["name"] = name
+        if status is not None:
+            payload["status"] = status
+        if conclusion is not None:
+            payload["conclusion"] = conclusion
+        if details_url is not None:
+            payload["details_url"] = details_url
+        if external_id is not None:
+            payload["external_id"] = external_id
+        if completed_at is not None:
+            payload["completed_at"] = completed_at
+        if output is not None:
+            payload["output"] = output.model_dump(exclude_none=True)
+        if actions is not None:
+            payload["actions"] = [a.model_dump(exclude_none=True) for a in actions[:3]]
+
+        data = await self._request(
+            "PATCH",
+            f"/repos/{owner}/{repo}/check-runs/{check_run_id}",
+            json=payload,
+        )
+        return CheckRun.model_validate(data)
+
+    async def list_check_runs_for_ref(
+        self,
+        owner: str,
+        repo: str,
+        ref: str,
+        *,
+        check_name: str | None = None,
+        per_page: int = 100,
+    ) -> list[CheckRun]:
+        encoded_ref = quote(ref, safe="")
+        params: dict[str, Any] = {"per_page": per_page}
+        if check_name is not None:
+            params["check_name"] = check_name
+
+        collected: list[Any] = []
+        next_path: str | None = f"/repos/{owner}/{repo}/commits/{encoded_ref}/check-runs"
+        next_params: Mapping[str, Any] | None = params
+        while next_path is not None:
+            response = await self._request_raw("GET", next_path, params=next_params)
+            body = response.json()
+            if not isinstance(body, dict) or not isinstance(body.get("check_runs"), list):
+                raise GitHubAPIError(response.status_code, "expected check_runs object")
+            collected.extend(body["check_runs"])
+            next_url = _next_link(response.headers.get("Link", ""))
+            if next_url is None:
+                next_path = None
+            else:
+                next_path = next_url
+                next_params = None
+        return _CHECK_RUNS.validate_python(collected)
 
     # -------- HTTP plumbing --------
 
