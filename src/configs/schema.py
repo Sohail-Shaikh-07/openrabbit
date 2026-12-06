@@ -28,6 +28,7 @@ AstLanguage = Literal[
     "php",
 ]
 AstSymbolKind = Literal["function", "method", "class"]
+DetectionMode = Literal["budget", "balanced", "precise", "ultra"]
 
 
 class AstInstruction(BaseModel):
@@ -90,6 +91,9 @@ class ReviewSettings(BaseModel):
     test_coverage: bool = True
     style: bool = False
     profile: Literal["chill", "assertive"] = "assertive"
+    detection_mode: DetectionMode = "balanced"
+    max_tokens_per_pr: int | None = Field(default=None, ge=1000, le=2_000_000)
+    max_cost_per_pr_usd: float | None = Field(default=None, gt=0.0, le=100.0)
     path_include: list[str] = Field(default_factory=list)
     path_exclude: list[str] = Field(default_factory=list)
     path_instructions: list[PathInstruction] = Field(default_factory=list)
