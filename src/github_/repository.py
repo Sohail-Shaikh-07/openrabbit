@@ -91,6 +91,21 @@ class RepositoryHandle:
     async def get_pull_request(self, number: int) -> PullRequest:
         return await self.client.get_pull_request(self.owner, self.repo, number)
 
+    async def update_pull_request(
+        self,
+        number: int,
+        *,
+        title: str | None = None,
+        body: str | None = None,
+    ) -> PullRequest:
+        return await self.client.update_pull_request(
+            self.owner,
+            self.repo,
+            number,
+            title=title,
+            body=body,
+        )
+
     async def get_issue(self, number: int) -> Issue:
         return await self.client.get_issue(self.owner, self.repo, number)
 

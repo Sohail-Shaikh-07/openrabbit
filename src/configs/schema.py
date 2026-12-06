@@ -101,6 +101,8 @@ class ReviewSettings(BaseModel):
     max_files: int = Field(default=80, ge=1, le=500)
     max_changed_lines: int = Field(default=4000, ge=1, le=50000)
     include_generated: bool = False
+    auto_summarize_prs: bool = True
+    post_summary_in_pr_description: bool = True
 
     @field_validator("path_include", "path_exclude")
     @classmethod

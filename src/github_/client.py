@@ -348,6 +348,29 @@ class GitHubClient:
         data = await self._get(f"/repos/{owner}/{repo}/pulls/{number}")
         return PullRequest.model_validate(data)
 
+    async def update_pull_request(
+        self,
+        owner: str,
+        repo: str,
+        number: int,
+        *,
+        title: str | None = None,
+        body: str | None = None,
+    ) -> PullRequest:
+        payload: dict[str, Any] = {}
+        if title is not None:
+            payload["title"] = title
+        if body is not None:
+            payload["body"] = body
+        if not payload:
+            raise ValueError("update_pull_request requires at least title or body")
+        data = await self._request(
+            "PATCH",
+            f"/repos/{owner}/{repo}/pulls/{number}",
+            json=payload,
+        )
+        return PullRequest.model_validate(data)
+
     async def get_issue(self, owner: str, repo: str, number: int) -> Issue:
         data = await self._get(f"/repos/{owner}/{repo}/issues/{number}")
         return Issue.model_validate(data)
