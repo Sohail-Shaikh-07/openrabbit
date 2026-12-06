@@ -75,7 +75,7 @@ class BugDetectionAgent(BaseReviewAgent):
         try:
             diff = format_prompt_diff(state.get("pr_payload"))
             project_context = collect_context(
-                state, "bug", "architecture", "security", "performance"
+                state, "bugs", "bug", "architecture", "security", "performance"
             )
             changed_line_evidence = format_changed_line_evidence(state.get("pr_payload"))
             prompt = _PROMPT_TEMPLATE.format(

@@ -220,6 +220,7 @@ def _merge_items(
         architecture=[*base.architecture, *hits],
         performance=[*base.performance, *hits],
         tests=[*base.tests, *hits],
+        bugs=[*base.bugs, *hits],
         diagnostics=dict(base.diagnostics),
     )
 

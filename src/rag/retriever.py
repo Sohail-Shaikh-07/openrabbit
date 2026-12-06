@@ -25,8 +25,11 @@ import logging
 import re
 from dataclasses import dataclass, field
 from enum import StrEnum
-from pathlib import PurePosixPath
-from typing import Any
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from rag.code_graph import CodeGraph, CodeGraphStore
 
 from rag.chunker import Chunk, ChunkKind
 from rag.embeddings import EmbeddingEngine
@@ -56,17 +59,18 @@ _RETRIEVAL_COLLECTIONS = (
 
 
 class AgentDimension(StrEnum):
-    """The four review agent types that receive RAG context."""
+    """The review agent types that receive RAG context."""
 
     security = "security"
     architecture = "architecture"
     performance = "performance"
     tests = "tests"
+    bugs = "bugs"
 
 
 @dataclass
 class RetrievalResult:
-    """Per-dimension lists of Qdrant search hits.
+    """Per-dimension lists of Qdrant and code-graph search hits.
 
     Each list element is a dict with ``id``, ``score``, and ``payload`` keys.
     """
@@ -75,6 +79,7 @@ class RetrievalResult:
     architecture: list[dict[str, Any]] = field(default_factory=list)
     performance: list[dict[str, Any]] = field(default_factory=list)
     tests: list[dict[str, Any]] = field(default_factory=list)
+    bugs: list[dict[str, Any]] = field(default_factory=list)
     diagnostics: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, list[dict[str, Any]]]:
@@ -84,6 +89,7 @@ class RetrievalResult:
             AgentDimension.architecture: self.architecture,
             AgentDimension.performance: self.performance,
             AgentDimension.tests: self.tests,
+            AgentDimension.bugs: self.bugs,
         }
 
     def provenance(self) -> list[dict[str, Any]]:
@@ -156,44 +162,57 @@ class ContextRetriever:
         engine: EmbeddingEngine,
         store: VectorStore,
         top_k: int = _TOP_K,
+        *,
+        code_graph: CodeGraph | None = None,
+        graph_store: CodeGraphStore | None = None,
+        workspace_root: Path | None = None,
+        graph_max_hops: int = 2,
     ) -> None:
         self._engine = engine
         self._store = store
         self._top_k = top_k
+        self._code_graph = code_graph
+        self._graph_store = graph_store
+        self._workspace_root = workspace_root
+        self._graph_max_hops = max(1, graph_max_hops)
 
     async def retrieve(self, pr: Any) -> RetrievalResult:
-        """Return a :class:`RetrievalResult` for all four agent dimensions.
-
-        Parameters
-        ----------
-        pr:
-            A :class:`~github_.pr.PullRequestPayload` whose changed files and
-            title form the retrieval query.
-
-        Returns
-        -------
-        RetrievalResult
-            Populated from Qdrant. If the store is unreachable, all lists are
-            empty and a warning is logged.
-        """
+        """Return a :class:`RetrievalResult` for all five agent dimensions."""
+        graph_hits = self._fetch_graph_context(pr)
+        plan = _retrieval_plan_from_pr(pr)
         try:
             if not await self._store.has_any_collection(_RETRIEVAL_COLLECTIONS):
                 logger.info(
-                    "RAG index is unavailable; continuing review with diff only",
+                    "RAG index is unavailable; continuing review with diff and code graph",
                 )
+                packed_bugs = _pack_hits(graph_hits, plan, limit=self._top_k) if graph_hits else []
                 return RetrievalResult(
+                    bugs=packed_bugs,
                     diagnostics={
                         "retriever": {
-                            "available": False,
-                            "candidate_items": 0,
-                            "selected_items": 0,
-                            "dropped_items": 0,
-                            "dropped_reasons": {"rag_index_unavailable": 1},
-                            "dimensions": {},
+                            "available": bool(packed_bugs),
+                            "candidate_items": len(graph_hits),
+                            "selected_items": len(packed_bugs),
+                            "dropped_items": max(0, len(graph_hits) - len(packed_bugs)),
+                            "dropped_reasons": (
+                                {} if packed_bugs else {"rag_index_unavailable": 1}
+                            ),
+                            "dimensions": (
+                                {
+                                    AgentDimension.bugs.value: {
+                                        "candidate_items": len(graph_hits),
+                                        "selected_items": len(packed_bugs),
+                                        "dropped_items": max(0, len(graph_hits) - len(packed_bugs)),
+                                        "dropped_reasons": {},
+                                        "selected_reasons": _selected_reason_counts(packed_bugs),
+                                    }
+                                }
+                                if packed_bugs
+                                else {}
+                            ),
                         }
-                    }
+                    },
                 )
-            plan = _retrieval_plan_from_pr(pr)
             query_vec = await self._build_query_vector(plan.query_text)
             results = await asyncio.gather(
                 self._fetch_rule_context(query_vec, plan),
@@ -206,16 +225,19 @@ class ContextRetriever:
             architecture_candidates = docs + funcs
             performance_candidates = funcs
             tests_candidates = reviews + funcs
+            bugs_candidates = graph_hits + funcs + rules
             security = _pack_hits(security_candidates, plan, limit=self._top_k)
             architecture = _pack_hits(architecture_candidates, plan, limit=self._top_k)
             performance = _pack_hits(performance_candidates, plan, limit=self._top_k)
             tests = _pack_hits(tests_candidates, plan, limit=self._top_k)
+            bugs = _pack_hits(bugs_candidates, plan, limit=self._top_k)
             diagnostics = _retrieval_diagnostics(
                 {
                     AgentDimension.security.value: (security_candidates, security),
                     AgentDimension.architecture.value: (architecture_candidates, architecture),
                     AgentDimension.performance.value: (performance_candidates, performance),
                     AgentDimension.tests.value: (tests_candidates, tests),
+                    AgentDimension.bugs.value: (bugs_candidates, bugs),
                 },
                 limit=self._top_k,
             )
@@ -224,26 +246,55 @@ class ContextRetriever:
                 architecture=architecture,
                 performance=performance,
                 tests=tests,
+                bugs=bugs,
                 diagnostics={"retriever": diagnostics},
             )
         except Exception as exc:
             logger.warning(
-                "RAG retrieval failed; continuing review with diff only: %s",
+                "RAG retrieval failed; continuing review with diff and code graph: %s",
                 exc,
             )
             logger.debug("RAG retrieval traceback", exc_info=True)
+            packed_bugs = _pack_hits(graph_hits, plan, limit=self._top_k) if graph_hits else []
             return RetrievalResult(
+                bugs=packed_bugs,
                 diagnostics={
                     "retriever": {
-                        "available": False,
-                        "candidate_items": 0,
-                        "selected_items": 0,
-                        "dropped_items": 0,
-                        "dropped_reasons": {"retrieval_failed": 1},
+                        "available": bool(packed_bugs),
+                        "candidate_items": len(graph_hits),
+                        "selected_items": len(packed_bugs),
+                        "dropped_items": max(0, len(graph_hits) - len(packed_bugs)),
+                        "dropped_reasons": {} if packed_bugs else {"retrieval_failed": 1},
                         "dimensions": {},
                     }
-                }
+                },
             )
+
+    def _fetch_graph_context(self, pr: Any) -> list[dict[str, Any]]:
+        graph = self._resolve_code_graph()
+        if graph is None:
+            return []
+        try:
+            return graph.impact_context_for_pr(
+                pr,
+                max_hops=self._graph_max_hops,
+                max_items=self._top_k,
+            )
+        except Exception:
+            logger.debug("CodeGraph impact query failed", exc_info=True)
+            return []
+
+    def _resolve_code_graph(self) -> CodeGraph | None:
+        if self._code_graph is not None:
+            return self._code_graph
+        from rag.code_graph import CodeGraphStore
+
+        store = self._graph_store
+        if store is None and self._workspace_root is not None:
+            store = CodeGraphStore.for_repository(self._workspace_root)
+        if store is None:
+            return None
+        return store.load()
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -464,9 +515,12 @@ def _reason_priority(hit: dict[str, Any]) -> int:
     reason = str(payload.get("retrieval_reason", "semantic"))
     return {
         "changed_file": 100,
+        "call_graph_caller": 98,
         "scoped_guideline": 95,
+        "call_graph_callee": 92,
         "repository_guideline": 90,
         "architecture_doc": 88,
+        "module_importer": 86,
         "changed_symbol": 85,
         "related_test": 82,
         "nearby_path": 75,
@@ -477,6 +531,9 @@ def _reason_priority(hit: dict[str, Any]) -> int:
 def _retrieval_reason(payload: Any, plan: RetrievalPlan) -> str:
     if not isinstance(payload, dict):
         return "semantic"
+    existing = str(payload.get("retrieval_reason", "") or "")
+    if existing in {"call_graph_caller", "call_graph_callee", "module_importer"}:
+        return existing
     source_path = str(payload.get("source_path", "") or "")
     name = str(payload.get("name", "") or "")
     scope_path = str(payload.get("scope_path", "") or "")

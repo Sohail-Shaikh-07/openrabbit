@@ -83,6 +83,7 @@ def _filter_retrieval(
         architecture=dimensions["architecture"],
         performance=dimensions["performance"],
         tests=dimensions["tests"],
+        bugs=dimensions["bugs"],
     )
 
 
