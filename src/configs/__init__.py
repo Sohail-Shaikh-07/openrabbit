@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from configs.schema import (
+    DEFAULT_WEBHOOK_EVENTS,
+    GITHUB_APP_WEBHOOK_EVENTS,
     GithubSettings,
     KnowledgeSettings,
     ModelSettings,
@@ -25,6 +27,8 @@ from configs.settings import (
 __all__ = [
     "CONFIG_FILENAME",
     "CONFIG_SUBDIR",
+    "DEFAULT_WEBHOOK_EVENTS",
+    "GITHUB_APP_WEBHOOK_EVENTS",
     "USER_CONFIG_DIR",
     "ConfigNotFoundError",
     "GithubSettings",

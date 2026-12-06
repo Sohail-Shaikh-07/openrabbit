@@ -227,7 +227,20 @@ class GithubSettings(BaseModel):
 
 
 DEFAULT_WEBHOOK_EVENTS = ("ping", "pull_request", "issue_comment")
-_SUPPORTED_WEBHOOK_EVENTS = frozenset(DEFAULT_WEBHOOK_EVENTS)
+GITHUB_APP_WEBHOOK_EVENTS = (
+    "ping",
+    "pull_request",
+    "issue_comment",
+    "pull_request_review",
+    "pull_request_review_comment",
+    "pull_request_review_thread",
+    "check_run",
+    "check_suite",
+    "installation",
+    "installation_repositories",
+    "push",
+)
+_SUPPORTED_WEBHOOK_EVENTS = frozenset(GITHUB_APP_WEBHOOK_EVENTS)
 _ENVIRONMENT_VARIABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 

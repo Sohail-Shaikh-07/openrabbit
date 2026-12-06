@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import html
 import json
@@ -27,7 +28,7 @@ from api.dispatch import (
     WebhookEventDispatcher,
     WebhookPayloadError,
 )
-from configs import Settings
+from configs import GITHUB_APP_WEBHOOK_EVENTS, Settings
 from github_ import (
     GitHubAppCredentialsStore,
     GitHubAppManifestConfig,
@@ -243,10 +244,14 @@ def create_app(
                 detail="GitHub webhook mode is disabled.",
             )
         effective_secret: str | bytes | None = webhook_secret
+        using_app_credentials = False
+        stored_app_id: int | None = None
         if not effective_secret:
             stored_creds = creds_store.load()
             if stored_creds is not None and stored_creds.webhook_secret:
                 effective_secret = stored_creds.webhook_secret
+                using_app_credentials = True
+                stored_app_id = stored_creds.app_id
         if not effective_secret:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -269,10 +274,15 @@ def create_app(
                 detail="GitHub webhook signature is invalid.",
             )
 
+        effective_allowed_events = (
+            GITHUB_APP_WEBHOOK_EVENTS
+            if using_app_credentials and "allowed_events" not in settings.webhook.model_fields_set
+            else settings.webhook.allowed_events
+        )
         event_name = _normalized_event_name(request.headers.get("x-github-event"))
         if event_name is None or not is_webhook_event_allowed(
             event_name,
-            settings.webhook.allowed_events,
+            effective_allowed_events,
         ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -285,7 +295,14 @@ def create_app(
             dispatch_plan = None
         else:
             try:
-                dispatch_plan = dispatcher.prepare(event_name, parsed_payload)
+                if stored_app_id is not None and isinstance(dispatcher, WebhookEventDispatcher):
+                    dispatch_plan = dispatcher.prepare(
+                        event_name,
+                        parsed_payload,
+                        expected_app_id=stored_app_id,
+                    )
+                else:
+                    dispatch_plan = dispatcher.prepare(event_name, parsed_payload)
             except WebhookPayloadError as exc:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -501,6 +518,23 @@ async def _dispatch_safely(
 
 
 def _delivery_operation(request: WebhookDispatchRequest) -> str:
+    if request.installation_event is not None:
+        ev = request.installation_event
+        return f"{ev.event_name}:{ev.action}:{ev.installation_id}"
+    if request.review_thread_event is not None:
+        ev_thread = request.review_thread_event
+        digest = hashlib.sha256(ev_thread.thread_node_id.encode("utf-8")).hexdigest()[:16]
+        return f"review_thread:{ev_thread.action}:{digest}"
+    if request.review_comment_event is not None:
+        ev_comment = request.review_comment_event
+        return f"{ev_comment.event_name}:{ev_comment.action}:{ev_comment.comment_id}"
+    if request.check_run_event is not None:
+        ev_check = request.check_run_event
+        return f"{ev_check.event_name}:{ev_check.action}:{ev_check.target_id}"
+    if request.push_event is not None:
+        ev_push = request.push_event
+        ref_digest = hashlib.sha256(ev_push.ref.encode("utf-8")).hexdigest()[:12]
+        return f"push:{ref_digest}:{ev_push.after_sha[:12]}"
     if request.event_kind is not None:
         return request.event_kind
     if request.source_comment_id is not None:
@@ -524,6 +558,15 @@ def _optional_pr_number(payload: dict[str, object]) -> int | None:
         number = value.get("number")
         if isinstance(number, int) and not isinstance(number, bool) and number > 0:
             return number
+    for check_key in ("check_run", "check_suite"):
+        check_obj = payload.get(check_key)
+        if not isinstance(check_obj, dict):
+            continue
+        prs = check_obj.get("pull_requests")
+        if isinstance(prs, list) and prs and isinstance(prs[0], dict):
+            number = prs[0].get("number")
+            if isinstance(number, int) and not isinstance(number, bool) and number > 0:
+                return number
     return None
 
 

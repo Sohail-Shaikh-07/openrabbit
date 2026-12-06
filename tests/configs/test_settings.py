@@ -165,7 +165,7 @@ def test_webhook_inline_secret_env_override_is_rejected_without_leaking_value(
     "webhook_config",
     [
         "enabled: true\n  allowed_events: []",
-        "enabled: true\n  allowed_events: [push]",
+        "enabled: true\n  allowed_events: [deployment_status]",
         "enabled: true\n  secret_env: 'not valid'",
         "enabled: true\n  secret_env: OPENRABBIT_WEBHOOK_SECRET",
         "enabled: true\n  max_payload_bytes: 1023",
