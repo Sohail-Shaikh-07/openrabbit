@@ -11,6 +11,7 @@ from github_ import (
     PRSummarySyncResult,
     PullRequest,
     RepositoryHandle,
+    render_walkthrough_v2_sections,
     sync_pr_summary,
 )
 
@@ -102,6 +103,9 @@ def format_pr_walkthrough_summary(summary: dict[str, object]) -> str:
     ]
 
     _append_walkthrough(lines, desc.get("walkthrough"))
+    walkthrough_v2 = summary.get("walkthrough_v2")
+    if isinstance(walkthrough_v2, dict):
+        lines.extend(render_walkthrough_v2_sections(walkthrough_v2))
     _append_list(lines, "Risky Files", desc.get("risk_areas"))
     _append_list(lines, "Testing Focus", desc.get("testing_focus"))
     _append_context_sources(lines, summary.get("context_provenance"))

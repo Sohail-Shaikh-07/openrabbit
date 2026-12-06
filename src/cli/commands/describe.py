@@ -42,7 +42,7 @@ from cli.commands.review_context import filter_model_review_context
 from cli.commands.start import resolve_target_repo
 from cli.logging import get_logger
 from configs.settings import Settings
-from github_ import GitHubClient, PullRequestParser, RepositoryHandle
+from github_ import GitHubClient, PullRequestParser, RepositoryHandle, build_walkthrough_v2
 from knowledge.context import load_connector_context
 from knowledge.diagnostics import build_context_precision_diagnostics
 from memory.history import PullRequestHistory
@@ -208,6 +208,10 @@ async def run_describe(
             "publish_status": "read_only",
             "managed_summary": _managed_summary_status(enabled=False),
             "description": _serialize_description(description),
+            "walkthrough_v2": build_walkthrough_v2(
+                original_payload,
+                walkthrough_entries=description.walkthrough,
+            ).as_dict(),
         }
         if publish:
             publisher = summary_publisher or publish_or_update_pr_summary
