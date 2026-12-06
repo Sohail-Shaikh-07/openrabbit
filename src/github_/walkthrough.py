@@ -201,6 +201,7 @@ class WalkthroughV2:
     effort: ReviewEffortEstimate
     ticket_compliance: TicketComplianceReport
     file_rows: tuple[FileChangeRow, ...]
+    total_files: int = 0
     mermaid_diagram: str | None = None
     confidence: ConfidenceAssessment | None = None
 
@@ -209,6 +210,7 @@ class WalkthroughV2:
             "effort": self.effort.as_dict(),
             "ticket_compliance": self.ticket_compliance.as_dict(),
             "file_rows": [r.as_dict() for r in self.file_rows],
+            "total_files": self.total_files or len(self.file_rows),
             "mermaid_diagram": self.mermaid_diagram,
             "confidence": self.confidence.as_dict() if self.confidence else None,
         }
@@ -243,24 +245,26 @@ def _subsystem_key(path: str) -> str:
 
 def estimate_review_effort(payload: PullRequestPayload) -> ReviewEffortEstimate:
     """Compute a deterministic 1-5 review effort score for ``payload``."""
-    non_binary = [f for f in payload.files if not f.is_binary]
-    changed_lines = sum(f.file.additions + f.file.deletions for f in non_binary)
-    code_files = [f for f in non_binary if _is_code_file(f.path) and not _is_test_file(f.path)]
-    subsystems = len({_subsystem_key(f.path) for f in non_binary}) if non_binary else 0
+    active_files = [
+        f for f in payload.files if not f.is_binary or (f.file.additions + f.file.deletions) > 0
+    ]
+    changed_lines = sum(f.file.additions + f.file.deletions for f in payload.files)
+    code_files = [f for f in active_files if _is_code_file(f.path) and not _is_test_file(f.path)]
+    subsystems = len({_subsystem_key(f.path) for f in active_files}) if active_files else 0
     sensitive_files = sum(
         1
-        for f in non_binary
+        for f in active_files
         if any(m in f.path.lower().replace("\\", "/") for m in _SENSITIVE_MARKERS)
     )
-    hunks = sum(len(f.hunks) for f in non_binary)
+    hunks = sum(len(f.hunks) for f in active_files)
 
-    if changed_lines <= 35 and len(non_binary) <= 2 and sensitive_files == 0:
+    if changed_lines <= 35 and len(active_files) <= 2 and sensitive_files == 0:
         score = 1
-    elif changed_lines <= 140 and len(non_binary) <= 5 and sensitive_files <= 1:
+    elif changed_lines <= 140 and len(active_files) <= 5 and sensitive_files <= 1:
         score = 2
-    elif changed_lines <= 400 and len(non_binary) <= 12 and subsystems <= 4:
+    elif changed_lines <= 400 and len(active_files) <= 12 and subsystems <= 4:
         score = 3
-    elif changed_lines <= 950 and len(non_binary) <= 25:
+    elif changed_lines <= 950 and len(active_files) <= 25:
         score = 4
     else:
         score = 5
@@ -279,7 +283,7 @@ def estimate_review_effort(payload: PullRequestPayload) -> ReviewEffortEstimate:
     }
     label, minutes = bands[score]
     parts = [
-        f"{changed_lines} changed line(s) across {len(non_binary)} file(s)",
+        f"{changed_lines} changed line(s) across {len(active_files)} file(s)",
         f"{subsystems} subsystem(s)",
     ]
     if sensitive_files:
@@ -347,16 +351,18 @@ def _verify_requirement(
     corpus_tokens: set[str],
     changed_paths: Sequence[str],
 ) -> TicketRequirementCheck:
-    matched: list[str] = []
-    code_spans = [m.strip() for m in _BACKTICK_RE.findall(requirement) if m.strip()]
+    matched_code_spans: list[str] = []
+    code_spans = list(
+        dict.fromkeys(m.strip() for m in _BACKTICK_RE.findall(requirement) if m.strip())
+    )
     for span in code_spans:
         lower_span = span.lower().strip("/")
         if any(lower_span in p.lower() for p in changed_paths):
-            matched.append(span)
+            matched_code_spans.append(span)
             continue
         span_words = [w.lower() for w in _WORD_RE.findall(span)]
         if span_words and all(w in corpus_tokens for w in span_words):
-            matched.append(span)
+            matched_code_spans.append(span)
 
     keywords = [
         w.lower()
@@ -364,22 +370,27 @@ def _verify_requirement(
         if w.lower() not in _STOPWORDS and len(w) >= 4
     ]
     keyword_hits = [w for w in dict.fromkeys(keywords) if w in corpus_tokens]
+
+    matched: list[str] = list(matched_code_spans)
     for hit in keyword_hits:
         if hit not in matched and len(matched) < 4:
             matched.append(hit)
 
-    if code_spans and len(matched) >= len(code_spans):
-        status: RequirementStatus = "met"
-    elif keywords:
-        ratio = len(keyword_hits) / len(set(keywords))
-        if ratio >= 0.5 or (len(keyword_hits) >= 2 and matched):
-            status = "met"
-        elif keyword_hits or matched:
+    if code_spans:
+        if len(matched_code_spans) >= len(code_spans):
+            status: RequirementStatus = "met"
+        elif matched_code_spans or keyword_hits:
             status = "partial"
         else:
             status = "unverified"
-    elif matched:
-        status = "met"
+    elif keywords:
+        ratio = len(keyword_hits) / len(set(keywords))
+        if ratio >= 0.5:
+            status = "met"
+        elif keyword_hits:
+            status = "partial"
+        else:
+            status = "unverified"
     else:
         status = "unverified"
 
@@ -549,11 +560,14 @@ def build_walkthrough_v2(
 
     file_rows: list[FileChangeRow] = []
     for pf in payload.files[:40]:
-        note = notes_by_file.get(pf.path) or (
-            "Binary file change"
-            if pf.is_binary
-            else f"{pf.status.capitalize()} ({len(pf.hunks)} hunk(s))"
-        )
+        if pf.path in notes_by_file:
+            note = notes_by_file[pf.path]
+        elif pf.is_binary and (pf.file.additions + pf.file.deletions) > 0:
+            note = "Large file change (patch omitted)"
+        elif pf.is_binary:
+            note = "Binary file change"
+        else:
+            note = f"{pf.status.capitalize()} ({len(pf.hunks)} hunk(s))"
         file_rows.append(
             FileChangeRow(
                 path=pf.path,
@@ -571,6 +585,7 @@ def build_walkthrough_v2(
         effort=effort,
         ticket_compliance=compliance,
         file_rows=tuple(file_rows),
+        total_files=len(payload.files),
         mermaid_diagram=diagram,
         confidence=confidence,
     )
@@ -599,24 +614,34 @@ def render_walkthrough_v2_sections(walkthrough_v2: Mapping[str, Any]) -> list[st
 
     file_rows = walkthrough_v2.get("file_rows")
     if isinstance(file_rows, list) and file_rows:
+        raw_total = walkthrough_v2.get("total_files")
+        total_files = (
+            raw_total
+            if isinstance(raw_total, int)
+            and not isinstance(raw_total, bool)
+            and raw_total >= len(file_rows)
+            else len(file_rows)
+        )
+        shown_rows = [row for row in file_rows[:30] if isinstance(row, Mapping)]
         lines.extend(
             [
                 "",
-                f"<details><summary><strong>Changes by File ({len(file_rows)})</strong></summary>",
+                f"<details><summary><strong>Changes by File ({total_files})</strong></summary>",
                 "",
                 "| File | Status | +/- | Walkthrough |",
                 "|---|---|---|---|",
             ]
         )
-        for row in file_rows[:30]:
-            if not isinstance(row, Mapping):
-                continue
+        for row in shown_rows:
             path = str(row.get("path") or "").replace("|", "\\|")
             status = str(row.get("status") or "modified")
             adds = int(row.get("additions") or 0)
             dels = int(row.get("deletions") or 0)
             notes = str(row.get("notes") or "").replace("|", "\\|").replace("\n", " ")
             lines.append(f"| `{path}` | {status} | `+{adds}/-{dels}` | {notes} |")
+        if total_files > len(shown_rows):
+            omitted = total_files - len(shown_rows)
+            lines.extend(["", f"*...and {omitted} additional changed file(s) omitted.*"])
         lines.extend(["", "</details>"])
 
     diagram = walkthrough_v2.get("mermaid_diagram")

@@ -204,3 +204,50 @@ def test_ticket_compliance_verification_and_markdown_rendering() -> None:
     assert "### Ticket Compliance" in rendered
     assert "[#10](https://github.com/o/r/issues/10)" in rendered
     assert "**Compliant**" in rendered
+
+
+def test_macroscope_regressions_patchless_large_file_code_spans_and_truncation() -> None:
+    # 1. Large text file with patch=None still counts changed lines toward effort.
+    large_no_patch = _make_payload([("src/core/huge.py", 800, 300, None)])
+    effort = estimate_review_effort(large_no_patch)
+    assert effort.changed_lines == 1100
+    assert effort.score == 5
+
+    # 2. Missing backticked file span cannot be marked compliant via generic keywords.
+    issue = LinkedIssue(
+        owner="o",
+        repo="r",
+        number=55,
+        title="Add billing webhook",
+        state="open",
+        labels=[],
+        body_preview="* Add `src/billing/webhook.py` handler for billing events",
+        url="https://github.com/o/r/issues/55",
+        source="body",
+    )
+    partial_pr = _make_payload(
+        [("src/other/events.py", 15, 0, "@@ -0,0 +1,2 @@\n+def handler_events():\n+    pass\n")],
+        linked_issues=[issue],
+        commit_msg="feat: billing handler events",
+    )
+    rep = evaluate_ticket_compliance(partial_pr)
+    assert rep.overall_status == "partial"
+    assert rep.items[0].requirements[0].status == "partial"
+
+    # 3. >30 files reports real total_files and renders explicit truncation notice.
+    many_files = _make_payload(
+        [(f"src/pkg/f_{i}.py", 5, 1, "@@ -1,1 +1,2 @@\n+x = 1\n") for i in range(45)]
+    )
+    wv2 = build_walkthrough_v2(many_files)
+    assert wv2.total_files == 45
+    md = format_pr_walkthrough_summary(
+        {
+            "state": "open",
+            "head_sha": "12345678",
+            "files_changed": 45,
+            "description": {"summary": "Bulk update"},
+            "walkthrough_v2": wv2.as_dict(),
+        }
+    )
+    assert "Changes by File (45)" in md
+    assert "15 additional changed file(s) omitted" in md
