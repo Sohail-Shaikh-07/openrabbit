@@ -4,6 +4,12 @@ All notable changes to OpenRabbit are documented in this file.
 
 ## Unreleased
 
+## v2.0.0 - 2026-12-06
+
+OpenRabbit v2.0.0 ships the Next-Gen Core Engine: true parallel LangGraph multi-agent fan-out, a Self-Reflection Critic verifier with 0-5 PR Confidence Scoring, 12-language Tree-sitter AST chunking and symbol extraction, an incremental Codebase Symbol/Call/Import Dependency Graph, a dedicated `bugs` RAG retrieval dimension, Macroscope-style Detection Modes (`budget`, `balanced`, `precise`, `ultra`) with per-PR budget caps, native Anthropic/Gemini/vLLM/LiteLLM adapters with usage telemetry, and dual async SQLite/PostgreSQL persistence with a background worker queue.
+
+### Core Engine v2
+
 - Added the v2.0 Next-Gen Core Engine plan ([docs/release-v2.0-plan.md](docs/release-v2.0-plan.md)) and updated architecture and roadmap specifications for `OP-166` through `OP-234`.
 - Fixed `CoordinatorGraph` to execute review agents concurrently via true LangGraph `START` fan-out with reducer-backed `ReviewState.agent_results` accumulation and optional `max_concurrency` throttling.
 - Added `SelfReflectionCritic` and `0-5` PR `ConfidenceAssessment` scoring to verify multi-agent findings, boost corroborated cross-agent detections, suppress noise, and report merge risk in `openrabbit review`.

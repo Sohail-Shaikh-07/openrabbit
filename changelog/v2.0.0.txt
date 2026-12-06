@@ -1,0 +1,11 @@
+OpenRabbit v2.0.0 - Next-Gen Core Engine
+
+Highlights:
+- Parallel LangGraph CoordinatorGraph fan-out with reducer-backed state accumulation.
+- Self-Reflection Critic verifier node and 0-5 PR Confidence Score.
+- 12-language Tree-sitter AST chunking and symbol extraction.
+- Incremental SQLite Codebase Symbol, Call, and Import Dependency Graph.
+- Dedicated `bugs` RAG retrieval dimension for cross-file correctness analysis.
+- Macroscope-style Detection Modes (`budget`, `balanced`, `precise`, `ultra`) and per-PR budget caps.
+- Native Anthropic, Gemini, vLLM, and LiteLLM adapters with structured token/latency telemetry.
+- Dual async SQLite and PostgreSQL persistence with persistent background worker queue.

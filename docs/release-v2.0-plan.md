@@ -53,6 +53,7 @@ OpenRabbit v2.0 begins the Next-Gen Platform track (`v2.0` through `v2.6`), evol
 - OP-172 adds Macroscope-style `DetectionMode` (`budget`, `balanced`, `precise`, `ultra`) execution profiles (`cli.commands.detection_modes`), per-PR `max_tokens_per_pr` and `max_cost_per_pr_usd` guardrails, and mode-aware `graph_max_hops` and `SelfReflectionCritic` LLM verification.
 - OP-173 adds native `AnthropicClient`, `GeminiClient`, `VLLMClient`, and `LiteLLMClient` adapters plus `LLMUsageRecord` token/latency telemetry across all model providers and `ReviewPipelineResult.usage_telemetry`.
 - OP-174 adds dual async `SQLiteStorageBackend` and `PostgresStorageBackend` persistence (`storage.repository`), `ReviewJobQueue` (`storage.queue`), and `StorageSettings` (`configs.schema`).
+- OP-175 ships OpenRabbit `v2.0.0` with package metadata (`pyproject.toml`), release notes ([docs/release-v2.0.0.md](docs/release-v2.0.0.md)), changelog entries, full test validation, and live local Ollama (`qwen2.5-coder:7b`) verification.
 
 Every task in `v2.0` through `v2.6` must pass:
 
