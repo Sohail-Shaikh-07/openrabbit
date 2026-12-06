@@ -196,19 +196,34 @@ class GithubSettings(BaseModel):
     ``token`` may be set directly in YAML (not recommended), via the named
     ``token_env`` variable, or via the explicit override
     ``OPENRABBIT_GITHUB__TOKEN``. Resolution order is handled in the loader.
+    GitHub App authentication can also be configured via ``app_id``,
+    ``installation_id``, ``private_key_env``, and ``private_key_path``, or
+    provisioned automatically into ``.openrabbit/github_app.json``.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     token: str | None = None
     token_env: str = "GITHUB_TOKEN"
+    app_id: int | None = Field(default=None, ge=1)
+    installation_id: int | None = Field(default=None, ge=1)
+    private_key_env: str = "GITHUB_APP_PRIVATE_KEY"
+    private_key_path: str | None = None
 
-    @field_validator("token_env")
+    @field_validator("token_env", "private_key_env")
     @classmethod
     def _non_empty_token_env(cls, value: str) -> str:
         if not value.strip():
-            raise ValueError("token_env must be a non-empty environment variable name")
-        return value
+            raise ValueError("environment variable name must be non-empty")
+        return value.strip()
+
+    @field_validator("private_key_path")
+    @classmethod
+    def _normalize_private_key_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
 
 
 DEFAULT_WEBHOOK_EVENTS = ("ping", "pull_request", "issue_comment")

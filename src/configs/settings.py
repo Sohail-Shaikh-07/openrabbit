@@ -84,6 +84,28 @@ class Settings(BaseModel):
             return token
         return _persistent_windows_env(self.github.token_env)
 
+    def resolved_github_app_private_key(
+        self,
+        env: dict[str, str] | None = None,
+    ) -> str | None:
+        """Return the GitHub App PEM private key from env or ``private_key_path``."""
+        source = env if env is not None else os.environ
+        pem = source.get(self.github.private_key_env)
+        if pem and pem.strip():
+            return pem.strip()
+        if env is None:
+            persisted = _persistent_windows_env(self.github.private_key_env)
+            if persisted:
+                return persisted
+        if self.github.private_key_path:
+            raw = Path(self.github.private_key_path).expanduser()
+            candidate = raw if raw.is_absolute() else (self.resolved_workspace_root() / raw)
+            if candidate.is_file():
+                text = candidate.read_text(encoding="utf-8").strip()
+                if text:
+                    return text
+        return None
+
     def resolved_model_api_key(self, env: dict[str, str] | None = None) -> str | None:
         """Return the model provider API key from the configured environment name."""
         source = env if env is not None else os.environ

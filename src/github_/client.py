@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import base64
 import binascii
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from types import TracebackType
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 from urllib.parse import quote
 
 import httpx
@@ -44,6 +44,10 @@ from github_.models import (
     ReviewComment,
     ReviewEvent,
 )
+
+if TYPE_CHECKING:
+    from github_.app_auth import GitHubAppInstallationAuth
+    from github_.manifest import GitHubAppCredentialsStore
 
 _log = get_logger(__name__)
 
@@ -100,10 +104,12 @@ class GitHubClient:
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         max_retries: int = DEFAULT_MAX_RETRIES,
         transport: httpx.AsyncBaseTransport | None = None,
+        token_refresher: Callable[[bool], Awaitable[str]] | None = None,
     ) -> None:
         if not token:
             raise GitHubAuthError("a GitHub token is required")
         self._max_retries = max_retries
+        self._token_refresher = token_refresher
         self._client = httpx.AsyncClient(
             base_url=base_url,
             timeout=timeout_seconds,
@@ -114,6 +120,81 @@ class GitHubClient:
                 "X-GitHub-Api-Version": "2022-11-28",
                 "User-Agent": "openrabbit",
             },
+        )
+
+    @classmethod
+    async def from_app_installation(
+        cls,
+        installation_id: int,
+        auth: GitHubAppInstallationAuth,
+        *,
+        base_url: str = DEFAULT_BASE_URL,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        max_retries: int = DEFAULT_MAX_RETRIES,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> GitHubClient:
+        """Build a client authenticated with a cached GitHub App installation token."""
+        token = await auth.get_token_string(installation_id)
+
+        async def _refresh(force: bool) -> str:
+            return await auth.get_token_string(installation_id, force_refresh=force)
+
+        return cls(
+            token=token,
+            base_url=base_url,
+            timeout_seconds=timeout_seconds,
+            max_retries=max_retries,
+            transport=transport,
+            token_refresher=_refresh,
+        )
+
+    @classmethod
+    async def resolve_from_settings(
+        cls,
+        settings: Settings,
+        *,
+        installation_id: int | None = None,
+        env: Mapping[str, str] | None = None,
+        credentials_store: GitHubAppCredentialsStore | None = None,
+        base_url: str = DEFAULT_BASE_URL,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        max_retries: int = DEFAULT_MAX_RETRIES,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> GitHubClient:
+        """Resolve either a GitHub App installation client or legacy PAT client."""
+        from github_.app_auth import GitHubAppConfigError, GitHubAppInstallationAuth
+
+        target_installation = installation_id or settings.github.installation_id
+        if target_installation is not None:
+            try:
+                auth = GitHubAppInstallationAuth.from_settings(
+                    settings,
+                    env=env,
+                    credentials_store=credentials_store,
+                    base_url=base_url,
+                    timeout_seconds=timeout_seconds,
+                    transport=transport,
+                )
+            except GitHubAppConfigError:
+                if installation_id is not None:
+                    raise
+            else:
+                return await cls.from_app_installation(
+                    target_installation,
+                    auth,
+                    base_url=base_url,
+                    timeout_seconds=timeout_seconds,
+                    max_retries=max_retries,
+                    transport=transport,
+                )
+
+        return cls.from_settings(
+            settings,
+            env=env,
+            base_url=base_url,
+            timeout_seconds=timeout_seconds,
+            max_retries=max_retries,
+            transport=transport,
         )
 
     @classmethod
@@ -458,6 +539,7 @@ class GitHubClient:
         params: Mapping[str, Any] | None = None,
         json: Any | None = None,
     ) -> httpx.Response:
+        refreshed_on_401 = False
         async for attempt in AsyncRetrying(
             stop=stop_after_attempt(self._max_retries),
             wait=wait_exponential(multiplier=0.5, min=0.5, max=8),
@@ -465,7 +547,19 @@ class GitHubClient:
             reraise=True,
         ):
             with attempt:
+                if self._token_refresher is not None:
+                    current_token = await self._token_refresher(False)
+                    self._client.headers["Authorization"] = f"Bearer {current_token}"
                 response = await self._client.request(method, path, params=params, json=json)
+                if (
+                    response.status_code == 401
+                    and self._token_refresher is not None
+                    and not refreshed_on_401
+                ):
+                    refreshed_on_401 = True
+                    fresh_token = await self._token_refresher(True)
+                    self._client.headers["Authorization"] = f"Bearer {fresh_token}"
+                    response = await self._client.request(method, path, params=params, json=json)
                 if response.status_code in RETRY_STATUS_CODES:
                     _log.warning(
                         "github.retry",

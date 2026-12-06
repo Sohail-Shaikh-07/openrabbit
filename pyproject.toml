@@ -57,6 +57,7 @@ qdrant-client = ">=1.9"
 langgraph = ">=0.2"
 fastapi = ">=0.115,<1"
 uvicorn = ">=0.31,<1"
+pyjwt = {version = ">=2.9", extras = ["crypto"]}
 
 [tool.poetry.group.dev.dependencies]
 pytest = ">=8.2"
