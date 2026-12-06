@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import hmac
+import html
 import json
 import logging
+import os
 from importlib.metadata import PackageNotFoundError, version
-from typing import Literal
+from typing import Any, Literal
 
+import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, status
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from api.delivery_state import (
@@ -23,13 +29,24 @@ from api.dispatch import (
 )
 from configs import Settings
 from github_ import (
+    GitHubAppCredentialsStore,
+    GitHubAppManifestConfig,
+    ManifestExchangeError,
+    ManifestStateStore,
+    build_github_app_manifest,
+    exchange_manifest_code,
     is_webhook_event_allowed,
     is_webhook_payload_within_limit,
+    render_manifest_registration_page,
     verify_github_webhook_signature,
 )
 
 HEALTH_PATH = "/health"
 GITHUB_WEBHOOK_PATH = "/webhooks/github"
+GITHUB_APP_SETUP_PATH = "/github-app/setup"
+GITHUB_APP_MANIFEST_PATH = "/github-app/manifest"
+GITHUB_APP_CALLBACK_PATH = "/github-app/callback"
+GITHUB_APP_STATUS_PATH = "/github-app/status"
 MAX_DELIVERY_ID_LENGTH = 128
 
 _LOGGER = logging.getLogger(__name__)
@@ -60,6 +77,11 @@ def create_app(
     webhook_secret: str | bytes | None = None,
     dispatcher: WebhookEventDispatcher | None = None,
     delivery_store: SQLiteDeliveryStateStore | None = None,
+    app_credentials_store: GitHubAppCredentialsStore | None = None,
+    manifest_state_store: ManifestStateStore | None = None,
+    manifest_base_url: str | None = None,
+    manifest_http_transport: httpx.AsyncBaseTransport | None = None,
+    manifest_setup_token: str | None = None,
 ) -> FastAPI:
     """Create an application bound to validated OpenRabbit settings."""
     app = FastAPI(
@@ -70,12 +92,140 @@ def create_app(
         openapi_url=None,
     )
 
+    creds_store = app_credentials_store or GitHubAppCredentialsStore(
+        settings.resolved_workspace_root() / ".openrabbit" / "github_app.json"
+    )
+    state_store = manifest_state_store or ManifestStateStore()
+    registration_lock = asyncio.Lock()
+    expected_setup_token = (
+        manifest_setup_token
+        if manifest_setup_token is not None
+        else os.environ.get("OPENRABBIT_SETUP_TOKEN")
+    )
+
+    def _verify_setup_token(request: Request, token: str | None) -> bool:
+        if not expected_setup_token:
+            return False
+        provided = request.headers.get("x-openrabbit-setup-token") or token
+        if not provided:
+            return False
+        return hmac.compare_digest(
+            provided.encode("utf-8"),
+            expected_setup_token.encode("utf-8"),
+        )
+
     @app.get(HEALTH_PATH, response_model=HealthResponse)
     async def health() -> HealthResponse:
         return HealthResponse(
             version=app.version,
             webhook_enabled=settings.webhook.enabled,
         )
+
+    @app.get(GITHUB_APP_MANIFEST_PATH)
+    async def github_app_manifest(
+        request: Request,
+        org: str | None = None,
+        name: str = "OpenRabbit Code Reviewer",
+    ) -> dict[str, Any]:
+        base = manifest_base_url or str(request.base_url).rstrip("/")
+        config = GitHubAppManifestConfig(
+            base_url=base,
+            app_name=name,
+            organization=org,
+        )
+        return build_github_app_manifest(config)
+
+    @app.get(GITHUB_APP_SETUP_PATH, response_class=HTMLResponse)
+    async def github_app_setup(
+        request: Request,
+        org: str | None = None,
+        name: str = "OpenRabbit Code Reviewer",
+        token: str | None = None,
+    ) -> HTMLResponse:
+        if expected_setup_token and not _verify_setup_token(request, token):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Valid operator setup token is required.",
+            )
+        already_registered = creds_store.load() is not None
+        if already_registered and not expected_setup_token:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "GitHub App is already registered. Configure "
+                    "OPENRABBIT_SETUP_TOKEN or remove existing credentials "
+                    "to re-register."
+                ),
+            )
+        base = manifest_base_url or str(request.base_url).rstrip("/")
+        config = GitHubAppManifestConfig(
+            base_url=base,
+            app_name=name,
+            organization=org,
+        )
+        state = state_store.issue(allow_replace=bool(already_registered and expected_setup_token))
+        return HTMLResponse(content=render_manifest_registration_page(config, state=state))
+
+    @app.get(GITHUB_APP_CALLBACK_PATH, response_class=HTMLResponse)
+    async def github_app_callback(
+        code: str | None = None,
+        state: str | None = None,
+    ) -> HTMLResponse:
+        valid_state, allow_replace = state_store.consume_with_flags(state)
+        if not valid_state:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired GitHub App registration state.",
+            )
+        async with registration_lock:
+            if creds_store.load() is not None and not allow_replace:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "GitHub App is already registered and cannot be "
+                        "overwritten without operator authorization."
+                    ),
+                )
+            if not code or not code.strip():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Missing GitHub App manifest conversion code.",
+                )
+            try:
+                credentials = await exchange_manifest_code(
+                    code,
+                    transport=manifest_http_transport,
+                )
+            except ManifestExchangeError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=str(exc),
+                ) from exc
+            try:
+                creds_store.save(credentials, overwrite=allow_replace)
+            except FileExistsError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "GitHub App is already registered and cannot be "
+                        "overwritten without operator authorization."
+                    ),
+                ) from exc
+        summary = credentials.public_summary()
+        app_slug = html.escape(str(summary["slug"]))
+        app_id = html.escape(str(summary["app_id"]))
+        return HTMLResponse(
+            content=(
+                "<!DOCTYPE html><html lang='en'><body>"
+                "<h1>OpenRabbit GitHub App Registered</h1>"
+                f"<p>App <strong>{app_slug}</strong> (ID {app_id}) is saved locally.</p>"
+                "</body></html>"
+            )
+        )
+
+    @app.get(GITHUB_APP_STATUS_PATH)
+    async def github_app_status() -> dict[str, Any]:
+        return creds_store.load_summary()
 
     @app.post(
         GITHUB_WEBHOOK_PATH,
@@ -92,7 +242,12 @@ def create_app(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="GitHub webhook mode is disabled.",
             )
-        if not webhook_secret:
+        effective_secret: str | bytes | None = webhook_secret
+        if not effective_secret:
+            stored_creds = creds_store.load()
+            if stored_creds is not None and stored_creds.webhook_secret:
+                effective_secret = stored_creds.webhook_secret
+        if not effective_secret:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="GitHub webhook secret is unavailable.",
@@ -108,7 +263,7 @@ def create_app(
         )
 
         signature = request.headers.get("x-hub-signature-256")
-        if not verify_github_webhook_signature(payload, signature, webhook_secret):
+        if not verify_github_webhook_signature(payload, signature, effective_secret):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="GitHub webhook signature is invalid.",
