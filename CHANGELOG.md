@@ -4,6 +4,7 @@ All notable changes to OpenRabbit are documented in this file.
 
 ## Unreleased
 
+- Upgraded PR Walkthroughs to Walkthrough v2 (`github_.walkthrough`, `cli.commands.describe`, `cli.commands.pr_summary`) with auto-generated Mermaid sequence diagrams, `1-5` Review Effort scoring, collapsible file-change tables, and Linked Issue / Ticket Compliance verification (`OP-181`).
 - Added Macroscope- and CodeRabbit-style PR Description HTML Summary Markers (`<!-- OpenRabbit's pull request summary starts here -->` ... `<!-- OpenRabbit's pull request summary ends here -->` and shorthand `<!-- openrabbit:summary:start -->` ... `<!-- openrabbit:summary:end -->`), `GitHubClient.update_pull_request`, `ReviewSettings.auto_summarize_prs` / `post_summary_in_pr_description`, and smart description-vs-sticky-comment summary sync (`github_.pr_summary`, `OP-180`).
 - Added GitHub Check Runs publisher (`github_.check_runs`) and `GitHubClient` Check Runs API methods (`create_check_run`, `update_check_run`, `list_check_runs_for_ref`) for `Correctness`, `Security & Quality Gate`, `Approvability` (including Preview Mode), and custom Check Run Agents with automatic 50-annotation batching (`OP-179`).
 - Expanded GitHub webhook intake and event routing (`api.dispatch`, `api.server`, `configs.GITHUB_APP_WEBHOOK_EVENTS`) for `installation`, `installation_repositories`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread`, `check_run`, `check_suite`, `push`, and `pull_request` `labeled`/`edited` actions with bot self-trigger guards (`OP-178`).
