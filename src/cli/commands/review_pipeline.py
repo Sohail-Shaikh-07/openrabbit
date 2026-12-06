@@ -37,6 +37,7 @@ class ReviewPipelineResult:
     budget_skip_reason: str | None = None
     estimated_tokens: int = 0
     estimated_cost_usd: float = 0.0
+    usage_telemetry: dict[str, Any] | None = None
 
     @property
     def skipped_paths_count(self) -> int:
@@ -171,4 +172,40 @@ async def run_agent_review(
         budget_skip_reason=None,
         estimated_tokens=budget.estimated_tokens,
         estimated_cost_usd=budget.estimated_cost_usd,
+        usage_telemetry=_collect_usage_telemetry(agents, effective_critic),
     )
+
+
+def _collect_usage_telemetry(
+    agents: list[BaseReviewAgent],
+    critic: SelfReflectionCritic | None,
+) -> dict[str, Any]:
+    seen_clients: set[int] = set()
+    records: list[Any] = []
+    clients: list[Any] = [getattr(agent, "_client", None) for agent in agents]
+    if critic is not None:
+        clients.append(getattr(critic, "_llm_client", None))
+    for client in clients:
+        if client is None or id(client) in seen_clients:
+            continue
+        seen_clients.add(id(client))
+        history = getattr(client, "usage_history", None)
+        if isinstance(history, list):
+            records.extend(history)
+    if not records:
+        return {
+            "calls": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "latency_ms": 0.0,
+        }
+    return {
+        "calls": len(records),
+        "provider": getattr(records[0], "provider", ""),
+        "model": getattr(records[0], "model", ""),
+        "input_tokens": sum(int(getattr(r, "input_tokens", 0)) for r in records),
+        "output_tokens": sum(int(getattr(r, "output_tokens", 0)) for r in records),
+        "total_tokens": sum(int(getattr(r, "total_tokens", 0)) for r in records),
+        "latency_ms": round(sum(float(getattr(r, "latency_ms", 0.0)) for r in records), 2),
+    }
