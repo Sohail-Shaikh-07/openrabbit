@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hmac
 import html
 import json
 import logging
+import os
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Literal
 
@@ -78,6 +80,7 @@ def create_app(
     manifest_state_store: ManifestStateStore | None = None,
     manifest_base_url: str | None = None,
     manifest_http_transport: httpx.AsyncBaseTransport | None = None,
+    manifest_setup_token: str | None = None,
 ) -> FastAPI:
     """Create an application bound to validated OpenRabbit settings."""
     app = FastAPI(
@@ -92,6 +95,22 @@ def create_app(
         settings.resolved_workspace_root() / ".openrabbit" / "github_app.json"
     )
     state_store = manifest_state_store or ManifestStateStore()
+    expected_setup_token = (
+        manifest_setup_token
+        if manifest_setup_token is not None
+        else os.environ.get("OPENRABBIT_SETUP_TOKEN")
+    )
+
+    def _verify_setup_token(request: Request, token: str | None) -> bool:
+        if not expected_setup_token:
+            return False
+        provided = request.headers.get("x-openrabbit-setup-token") or token
+        if not provided:
+            return False
+        return hmac.compare_digest(
+            provided.encode("utf-8"),
+            expected_setup_token.encode("utf-8"),
+        )
 
     @app.get(HEALTH_PATH, response_model=HealthResponse)
     async def health() -> HealthResponse:
@@ -119,14 +138,30 @@ def create_app(
         request: Request,
         org: str | None = None,
         name: str = "OpenRabbit Code Reviewer",
+        token: str | None = None,
     ) -> HTMLResponse:
+        if expected_setup_token and not _verify_setup_token(request, token):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Valid operator setup token is required.",
+            )
+        already_registered = creds_store.load() is not None
+        if already_registered and not expected_setup_token:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "GitHub App is already registered. Configure "
+                    "OPENRABBIT_SETUP_TOKEN or remove existing credentials "
+                    "to re-register."
+                ),
+            )
         base = manifest_base_url or str(request.base_url).rstrip("/")
         config = GitHubAppManifestConfig(
             base_url=base,
             app_name=name,
             organization=org,
         )
-        state = state_store.issue()
+        state = state_store.issue(allow_replace=bool(already_registered and expected_setup_token))
         return HTMLResponse(content=render_manifest_registration_page(config, state=state))
 
     @app.get(GITHUB_APP_CALLBACK_PATH, response_class=HTMLResponse)
@@ -134,10 +169,19 @@ def create_app(
         code: str | None = None,
         state: str | None = None,
     ) -> HTMLResponse:
-        if not state_store.consume(state):
+        valid_state, allow_replace = state_store.consume_with_flags(state)
+        if not valid_state:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid or expired GitHub App registration state.",
+            )
+        if creds_store.load() is not None and not allow_replace:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "GitHub App is already registered and cannot be "
+                    "overwritten without operator authorization."
+                ),
             )
         if not code or not code.strip():
             raise HTTPException(

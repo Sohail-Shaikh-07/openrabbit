@@ -251,27 +251,34 @@ class ManifestStateStore:
     def __init__(self, *, ttl_seconds: float = 900.0, max_entries: int = 256) -> None:
         self._ttl_seconds = max(30.0, ttl_seconds)
         self._max_entries = max(8, max_entries)
-        self._tokens: dict[str, float] = {}
+        self._tokens: dict[str, tuple[float, bool]] = {}
 
-    def issue(self) -> str:
+    def issue(self, *, allow_replace: bool = False) -> str:
         self._prune()
         if len(self._tokens) >= self._max_entries:
-            oldest = min(self._tokens, key=self._tokens.__getitem__)
+            oldest = min(self._tokens, key=lambda key: self._tokens[key][0])
             self._tokens.pop(oldest, None)
         token = secrets.token_urlsafe(24)
-        self._tokens[token] = time.monotonic() + self._ttl_seconds
+        self._tokens[token] = (time.monotonic() + self._ttl_seconds, allow_replace)
         return token
 
     def consume(self, token: str | None) -> bool:
+        valid, _ = self.consume_with_flags(token)
+        return valid
+
+    def consume_with_flags(self, token: str | None) -> tuple[bool, bool]:
         self._prune()
         if not token:
-            return False
-        expiry = self._tokens.pop(token.strip(), None)
-        return expiry is not None and expiry >= time.monotonic()
+            return (False, False)
+        entry = self._tokens.pop(token.strip(), None)
+        if entry is None:
+            return (False, False)
+        expiry, allow_replace = entry
+        return (expiry >= time.monotonic(), allow_replace)
 
     def _prune(self) -> None:
         now = time.monotonic()
-        expired = [key for key, exp in self._tokens.items() if exp < now]
+        expired = [key for key, (exp, _) in self._tokens.items() if exp < now]
         for key in expired:
             self._tokens.pop(key, None)
 
@@ -289,13 +296,20 @@ class GitHubAppCredentialsStore:
     def save(self, credentials: GitHubAppCredentials) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_suffix(".json.tmp")
-        tmp.write_text(
-            json.dumps(credentials.to_storage_dict(), indent=2),
-            encoding="utf-8",
-        )
-        os.replace(tmp, self._path)
-        if os.name != "nt":
-            os.chmod(self._path, 0o600)
+        payload = json.dumps(credentials.to_storage_dict(), indent=2)
+        tmp.unlink(missing_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(payload)
+            if os.name != "nt":
+                os.chmod(tmp, 0o600)
+            os.replace(tmp, self._path)
+            if os.name != "nt":
+                os.chmod(self._path, 0o600)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
 
     def load(self) -> GitHubAppCredentials | None:
         if not self._path.is_file():

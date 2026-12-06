@@ -193,3 +193,75 @@ def test_fastapi_github_app_setup_callback_and_status_routes(tmp_path: Path) -> 
     assert status_json["app_id"] == 777
     assert status_json["has_private_key"] is True
     assert "pem" not in json.dumps(status_json)
+
+    # Once registered without an operator setup token, setup and replacement are blocked.
+    pre_issued = state_store.issue()
+    assert client.get("/github-app/setup").status_code == 409
+    assert (
+        client.get(
+            "/github-app/callback",
+            params={"code": "gh-code-2", "state": pre_issued},
+        ).status_code
+        == 409
+    )
+
+
+def test_github_app_setup_requires_operator_token_when_configured(tmp_path: Path) -> None:
+    def exchange_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            201,
+            json={
+                "id": 888,
+                "slug": "openrabbit-rotated",
+                "name": "OpenRabbit Rotated",
+                "client_id": "Iv1.888",
+                "client_secret": "sec-2",
+                "webhook_secret": "whsec-2",
+                "pem": "PEM-DATA-2",
+                "html_url": "https://github.com/apps/openrabbit-rotated",
+            },
+        )
+
+    creds_store = GitHubAppCredentialsStore(tmp_path / ".openrabbit" / "github_app.json")
+    creds_store.save(
+        GitHubAppCredentials(
+            app_id=777,
+            slug="openrabbit-ci",
+            name="OpenRabbit CI",
+            client_id="Iv1.777",
+            client_secret="sec-1",
+            webhook_secret="whsec-1",
+            pem="PEM-DATA",
+            html_url="https://github.com/apps/openrabbit-ci",
+            owner_login="Sohail-Shaikh-07",
+        )
+    )
+    app = create_app(
+        Settings(),
+        app_credentials_store=creds_store,
+        manifest_base_url="https://openrabbit.local",
+        manifest_http_transport=httpx.MockTransport(exchange_handler),
+        manifest_setup_token="operator-secret",
+    )
+    client = TestClient(app)
+
+    assert client.get("/github-app/setup").status_code == 403
+    assert client.get("/github-app/setup", params={"token": "wrong"}).status_code == 403
+
+    setup_resp = client.get(
+        "/github-app/setup",
+        headers={"X-OpenRabbit-Setup-Token": "operator-secret"},
+    )
+    assert setup_resp.status_code == 200
+    match = re.search(r"state=([^'\"&]+)", setup_resp.text)
+    assert match is not None
+
+    cb_resp = client.get(
+        "/github-app/callback",
+        params={"code": "gh-code-rotate", "state": match.group(1)},
+    )
+    assert cb_resp.status_code == 200
+    assert "openrabbit-rotated" in cb_resp.text
+    loaded = creds_store.load()
+    assert loaded is not None
+    assert loaded.app_id == 888
