@@ -320,7 +320,7 @@ def _collect_pr_evidence_corpus(
     walkthrough_notes: Mapping[str, str],
 ) -> tuple[set[str], list[str]]:
     tokens: set[str] = set()
-    paths = [f.path.replace("\\", "/") for f in payload.files]
+    paths = [f.path.replace("\\", "/") for f in payload.files if f.status != "removed"]
     for p in paths:
         tokens.add(p.lower())
         tokens.add(PurePosixPath(p).name.lower())
@@ -423,8 +423,8 @@ def evaluate_ticket_compliance(
             item_status: Literal["compliant", "partial", "unverified"] = "compliant"
         elif (
             checks
-            and len(checks) >= 3
-            and met_count >= int(len(checks) * 0.75)
+            and len(checks) >= 4
+            and (met_count / len(checks)) >= 0.75
             and (met_count + partial_count == len(checks))
         ):
             item_status = "compliant"
