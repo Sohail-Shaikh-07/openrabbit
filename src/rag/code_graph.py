@@ -1551,9 +1551,12 @@ def _parse_python_import_from(
 ) -> tuple[str, tuple[str, ...]]:
     module_node = node.child_by_field_name("module_name")
     module_spec = _decode(module_node, source_bytes).strip() if module_node is not None else ""
+    module_span = (
+        (module_node.start_byte, module_node.end_byte) if module_node is not None else None
+    )
     imported_syms: list[str] = []
     for sub in node.named_children:
-        if sub is module_node or sub.type == "comment":
+        if (sub.start_byte, sub.end_byte) == module_span or sub.type == "comment":
             continue
         if sub.type == "aliased_import":
             name_node = sub.child_by_field_name("name")
