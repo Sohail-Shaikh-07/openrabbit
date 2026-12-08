@@ -29,10 +29,15 @@ from github_ import (
     FileCommandStateStore,
     FileStateStore,
     GitHubClient,
+    InlineFixHandler,
+    InlineReplyProcessor,
+    InlineThreadContext,
     InMemoryCommandStateStore,
     PollEvent,
     PollingService,
+    PullRequestCommand,
     RepositoryHandle,
+    build_contextual_thread_question,
     parse_openrabbit_command,
 )
 from memory.store import SQLitePullRequestMemory
@@ -259,6 +264,144 @@ def build_workspace_review_handler(
     )
 
 
+def build_inline_reply_processor(
+    settings: Settings,
+    *,
+    handle: RepositoryHandle,
+    env: dict[str, str] | None = None,
+    command_store: CommandStateStore | None = None,
+    fix_handler: InlineFixHandler | None = None,
+    review_runner: ReviewRunner | None = None,
+    improve_runner: ImproveRunner | None = None,
+    ask_runner: AskRunner | None = None,
+    describe_runner: DescribeRunner | None = None,
+) -> InlineReplyProcessor:
+    """Build an :class:`InlineReplyProcessor` wired to OpenRabbit's PR workflows."""
+    review = review_runner or _run_manual_review
+    improve = improve_runner or _run_manual_improve
+    ask = ask_runner or _run_manual_ask
+    describe = describe_runner or _run_manual_describe
+
+    async def _answer_thread_question(
+        context: InlineThreadContext,
+        question: str,
+        repo_handle: RepositoryHandle,
+    ) -> str:
+        contextual_question = build_contextual_thread_question(context, question)
+        summary = await ask(
+            settings,
+            number=context.pr_number,
+            question=contextual_question,
+            repo=repo_handle.full_name,
+            env=env,
+        )
+        return _format_ask_reply(summary)
+
+    def _record_inline_learning(
+        repo: str,
+        pr_number: int,
+        comment_id: int,
+        author_login: str,
+        instruction: str,
+    ) -> bool:
+        return _record_learning(
+            settings,
+            repo=repo,
+            pr_number=pr_number,
+            instruction=instruction,
+            source_comment_id=comment_id,
+            author=author_login,
+        )
+
+    async def _execute_pr_command(
+        command: PullRequestCommand,
+        pr_number: int,
+        repo_handle: RepositoryHandle,
+    ) -> str | None:
+        if command.kind == "review":
+            await review(
+                settings,
+                number=pr_number,
+                repo=repo_handle.full_name,
+                env=env,
+                dry_run=False,
+                mode="incremental",
+            )
+            return "Triggered an incremental OpenRabbit review on this pull request."
+        if command.kind == "full_review":
+            await review(
+                settings,
+                number=pr_number,
+                repo=repo_handle.full_name,
+                env=env,
+                dry_run=False,
+                mode="full",
+            )
+            return "Triggered a full OpenRabbit review on this pull request."
+        if command.kind == "improve":
+            await improve(
+                settings,
+                number=pr_number,
+                repo=repo_handle.full_name,
+                env=env,
+                publish=True,
+            )
+            return "Published OpenRabbit improvement suggestions for this pull request."
+        if command.kind == "summary":
+            summary = await describe(
+                settings,
+                number=pr_number,
+                repo=repo_handle.full_name,
+                env=env,
+            )
+            await _publish_summary_reply(
+                repo_handle,
+                pr_number=pr_number,
+                summary=summary,
+                publisher=None,
+            )
+            return "Updated the OpenRabbit pull request summary."
+        if command.kind == "configuration":
+            return _format_configuration_reply(settings, repo=repo_handle.full_name)
+        return None
+
+    return InlineReplyProcessor(
+        handle,
+        command_store=command_store or InMemoryCommandStateStore(),
+        fix_handler=fix_handler,
+        thread_question_handler=_answer_thread_question,
+        learning_recorder=_record_inline_learning,
+        pr_command_executor=_execute_pr_command,
+    )
+
+
+def build_workspace_inline_reply_handler(
+    settings: Settings,
+    *,
+    handle: RepositoryHandle,
+    workspace: Path,
+    env: dict[str, str] | None = None,
+    fix_handler: InlineFixHandler | None = None,
+    review_runner: ReviewRunner | None = None,
+    improve_runner: ImproveRunner | None = None,
+    ask_runner: AskRunner | None = None,
+    describe_runner: DescribeRunner | None = None,
+) -> InlineReplyProcessor:
+    """Build an inline reply processor sharing workspace command state."""
+    command_state_path = workspace / STATE_SUBDIR / COMMAND_STATE_FILENAME
+    return build_inline_reply_processor(
+        settings,
+        handle=handle,
+        env=env,
+        command_store=FileCommandStateStore(command_state_path),
+        fix_handler=fix_handler,
+        review_runner=review_runner,
+        improve_runner=improve_runner,
+        ask_runner=ask_runner,
+        describe_runner=describe_runner,
+    )
+
+
 def _cooldown_remaining(
     pr_number: int,
     *,
@@ -474,8 +617,10 @@ def _record_learning(
     repo: str,
     pr_number: int,
     instruction: str,
-    comment: Any,
-) -> None:
+    comment: Any = None,
+    source_comment_id: int | None = None,
+    author: str | None = None,
+) -> bool:
     if not settings.memory.enabled or not settings.memory.learnings_enabled:
         _log.info(
             "start.command_learn_ignored",
@@ -483,18 +628,27 @@ def _record_learning(
             pr=pr_number,
             reason="memory_learnings_disabled",
         )
-        return
+        return False
+    resolved_comment_id = (
+        source_comment_id if source_comment_id is not None else int(getattr(comment, "id", 0) or 0)
+    )
+    resolved_author = (
+        author
+        if author is not None
+        else str(getattr(getattr(comment, "user", None), "login", "") or "")
+    )
     store = SQLitePullRequestMemory(settings.resolved_memory_path())
     store.add_learning(
         repo=repo,
         instruction=instruction,
         source_pr_number=pr_number,
-        source_comment_id=int(getattr(comment, "id", 0) or 0),
+        source_comment_id=resolved_comment_id,
         source_url=str(getattr(comment, "html_url", "") or ""),
-        author=str(getattr(getattr(comment, "user", None), "login", "") or ""),
+        author=resolved_author,
         created_at=getattr(comment, "created_at", None),
     )
     _log.info("start.command_learn", repo=repo, pr=pr_number)
+    return True
 
 
 async def _publish_ask_reply(

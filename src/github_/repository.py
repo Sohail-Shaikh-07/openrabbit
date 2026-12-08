@@ -129,6 +129,24 @@ class RepositoryHandle:
     async def list_pull_review_comments(self, number: int) -> list[PullRequestReviewComment]:
         return await self.client.list_pull_review_comments(self.owner, self.repo, number)
 
+    async def get_pull_review_comment(self, comment_id: int) -> PullRequestReviewComment:
+        return await self.client.get_pull_review_comment(self.owner, self.repo, comment_id)
+
+    async def create_pull_review_comment_reply(
+        self,
+        number: int,
+        comment_id: int,
+        *,
+        body: str,
+    ) -> PullRequestReviewComment:
+        return await self.client.create_pull_review_comment_reply(
+            self.owner,
+            self.repo,
+            number,
+            comment_id,
+            body=body,
+        )
+
     async def list_issue_comments(self, number: int) -> list[IssueComment]:
         return await self.client.list_issue_comments(self.owner, self.repo, number)
 

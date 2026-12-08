@@ -16,15 +16,13 @@ from github_ import (
     PollEvent,
     PullRequestSummary,
     RepositoryHandle,
+    has_inline_fix_trigger,
+    parse_inline_reply_trigger,
     parse_openrabbit_command,
 )
 
 _ACTION_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 _HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
-_INLINE_FIX_TRIGGER_RE = re.compile(
-    r"\bfix\s+(?:it|this)(?:\s+for\s+me)?\b",
-    re.IGNORECASE,
-)
 _MAX_PUSH_COMMITS = 100
 _MAX_PUSH_PATHS = 500
 
@@ -510,9 +508,12 @@ def _map_pull_request_review_comment(
         else None
     )
     has_command = parse_openrabbit_command(body) is not None
-    has_fix_trigger = _INLINE_FIX_TRIGGER_RE.search(body) is not None
+    has_fix_trigger = has_inline_fix_trigger(body)
+    has_inline_trigger = parse_inline_reply_trigger(body) is not None
     if has_review_comment_hook:
-        actionable = has_command or has_fix_trigger or (in_reply_to_id is not None)
+        actionable = (
+            has_command or has_fix_trigger or has_inline_trigger or (in_reply_to_id is not None)
+        )
     else:
         if has_fix_trigger and not has_command:
             return WebhookDispatchPlan(
@@ -613,9 +614,10 @@ def _map_pull_request_review(
             reason="pull_request_review_without_trigger",
         )
     has_command = parse_openrabbit_command(body) is not None
-    has_fix_trigger = _INLINE_FIX_TRIGGER_RE.search(body) is not None
+    has_fix_trigger = has_inline_fix_trigger(body)
+    has_inline_trigger = parse_inline_reply_trigger(body) is not None
     if has_review_comment_hook:
-        if not (has_command or has_fix_trigger):
+        if not (has_command or has_fix_trigger or has_inline_trigger):
             return WebhookDispatchPlan(
                 repository=repository,
                 request=None,
