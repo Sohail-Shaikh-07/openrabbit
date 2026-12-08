@@ -100,13 +100,16 @@ def test_has_inline_fix_trigger_matches_valid_requests(body: str) -> None:
     "body",
     [
         "I'll fix it in the next commit.",
+        "I\u2019ll fix it in the next commit.",
         "I will fix this tomorrow.",
         "We'll fix it before release.",
         "Already fixed it locally.",
         "I have fixed this.",
         "Don't fix it for me, this is intentional.",
+        "Don\u2019t fix it for me, this is intentional.",
         "Please do not fix this.",
         "We won't fix it in v2.1.",
+        "We won\u2019t fix it in v2.1.",
         "You shouldn't fix this path.",
         '> 🚀 Reply "fix it for me" or copy this AI Prompt\n\nLooks intentional to me.',
         '<details><summary>Reply "fix it for me"</summary>prompt</details>\nAck, thanks!',
@@ -167,6 +170,31 @@ def test_parse_inline_reply_trigger_variants() -> None:
     assert pr_cmd.pr_command.kind == "full_review"
 
     assert parse_inline_reply_trigger("@openrabbit") is None
+
+    multiline_fix = parse_inline_reply_trigger(
+        "@openrabbit fix\n- use parameterized SQL\n- preserve return type"
+    )
+    assert multiline_fix is not None
+    assert multiline_fix.kind == "fix_it"
+    assert "use parameterized SQL" in multiline_fix.instruction
+    assert "preserve return type" in multiline_fix.instruction
+
+    multiline_learn = parse_inline_reply_trigger(
+        "/openrabbit learn\nAlways pass timeout=30 to httpx clients."
+    )
+    assert multiline_learn is not None
+    assert multiline_learn.kind == "learn"
+    assert multiline_learn.instruction == "Always pass timeout=30 to httpx clients."
+
+    implicit_with_constraint = parse_inline_reply_trigger(
+        "Please fix it for me using a parameterized query"
+    )
+    assert implicit_with_constraint is not None
+    assert implicit_with_constraint.kind == "fix_it"
+    assert implicit_with_constraint.explicit_mention is False
+    assert (
+        implicit_with_constraint.instruction == "Please fix it for me using a parameterized query"
+    )
 
 
 def test_safe_inline_repo_path_and_suggestion_extraction() -> None:

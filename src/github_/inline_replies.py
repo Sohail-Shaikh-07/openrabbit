@@ -95,13 +95,13 @@ _EXPLAIN_SUBCOMMAND_RE = re.compile(
 )
 _NEGATED_OR_SELF_FIX_RE = re.compile(
     r"\b(?:"
-    r"don'?t|do\s+not|doesn'?t|did\s+not|didn'?t|"
-    r"won'?t|will\s+not|wouldn'?t|would\s+not|"
-    r"can'?t|cannot|couldn'?t|could\s+not|"
-    r"shouldn'?t|should\s+not|must\s+not|never|not|no|"
-    r"i'?ll|i\s+will|we'?ll|we\s+will|i\s+can|we\s+can|"
-    r"i\s+am\s+going\s+to|i'?m\s+going\s+to|"
-    r"already|i'?ve|i\s+have|we'?ve|we\s+have"
+    r"don['\u2018\u2019]?t|do\s+not|doesn['\u2018\u2019]?t|did\s+not|didn['\u2018\u2019]?t|"
+    r"won['\u2018\u2019]?t|will\s+not|wouldn['\u2018\u2019]?t|would\s+not|"
+    r"can['\u2018\u2019]?t|cannot|couldn['\u2018\u2019]?t|could\s+not|"
+    r"shouldn['\u2018\u2019]?t|should\s+not|must\s+not|never|not|no|"
+    r"i['\u2018\u2019]?ll|i\s+will|we['\u2018\u2019]?ll|we\s+will|i\s+can|we\s+can|"
+    r"i\s+am\s+going\s+to|i['\u2018\u2019]?m\s+going\s+to|"
+    r"already|i['\u2018\u2019]?ve|i\s+have|we['\u2018\u2019]?ve|we\s+have"
     r")\b[^.!?\n]{0,40}\bfix\s+(?:it|this)\b",
     re.IGNORECASE,
 )
@@ -311,10 +311,13 @@ def has_inline_fix_trigger(body: str) -> bool:
     if not cleaned:
         return False
 
-    for line in cleaned.splitlines():
+    lines = cleaned.splitlines()
+    for line_index, line in enumerate(lines):
         bot_match = _EXPLICIT_BOT_LINE_RE.match(line)
         if bot_match is not None:
-            remainder = " ".join((bot_match.group(1) or "").split())
+            first_part = " ".join((bot_match.group(1) or "").split())
+            trailing = [ln.strip() for ln in lines[line_index + 1 :] if ln.strip()]
+            remainder = "\n".join(part for part in [first_part, *trailing] if part).strip()
             if _FIX_SUBCOMMAND_RE.match(remainder) is not None:
                 return True
             continue
@@ -335,16 +338,24 @@ def parse_inline_reply_trigger(body: str) -> InlineReplyTrigger | None:
     if not cleaned:
         return None
 
-    for line in cleaned.splitlines():
+    lines = cleaned.splitlines()
+    for line_index, line in enumerate(lines):
         bot_match = _EXPLICIT_BOT_LINE_RE.match(line)
         if bot_match is None:
             continue
-        remainder = " ".join((bot_match.group(1) or "").split())
+        first_part = " ".join((bot_match.group(1) or "").split())
+        trailing = [ln.strip() for ln in lines[line_index + 1 :] if ln.strip()]
+        remainder = "\n".join(part for part in [first_part, *trailing] if part).strip()
         if not remainder:
             return None
 
-        normalized_command_line = f"/openrabbit {remainder}"
-        standard_cmd = parse_openrabbit_command(normalized_command_line)
+        collapsed_remainder = " ".join(remainder.split())
+        standard_cmd = parse_openrabbit_command(f"/openrabbit {collapsed_remainder}")
+        if standard_cmd is None and first_part:
+            first_line_cmd = parse_openrabbit_command(f"/openrabbit {first_part}")
+            if first_line_cmd is not None and first_line_cmd.kind not in {"ask", "learn"}:
+                standard_cmd = first_line_cmd
+
         if standard_cmd is not None:
             if standard_cmd.kind == "ask":
                 return InlineReplyTrigger(
@@ -394,7 +405,7 @@ def parse_inline_reply_trigger(body: str) -> InlineReplyTrigger | None:
         )
 
     if has_inline_fix_trigger(cleaned):
-        return InlineReplyTrigger(kind="fix_it", explicit_mention=False)
+        return InlineReplyTrigger(kind="fix_it", explicit_mention=False, instruction=cleaned)
 
     return None
 
@@ -560,7 +571,8 @@ def format_default_fix_acknowledgement(request: InlineFixRequest) -> str:
             ]
         )
     if request.user_instruction:
-        lines.extend(["", f"Requested constraint: `{request.user_instruction}`"])
+        compact_note = " ".join(request.user_instruction.replace("`", "'").split())
+        lines.extend(["", f"Requested constraint: `{compact_note}`"])
     return "\n".join(lines)
 
 
