@@ -1,15 +1,20 @@
 """GitHub review publisher for OpenRabbit.
 
-Posts inline review comments and a summary review body to a pull request
-using the GitHub REST API. Uses the existing GitHubClient so all auth,
-retry, and rate-limit handling is inherited.
+Posts inline review comments (with Macroscope/CodeRabbit severity pills,
+committable ``suggestion`` blocks, and ``AI Prompt`` footers) and a summary
+review body to a pull request using the GitHub REST API. Supports either a
+legacy token string or an injected :class:`GitHubClient` (e.g. authenticated
+as a GitHub App installation).
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 
 from github_.client import GitHubClient
+from github_.inline_comments import format_inline_review_comment, normalize_repo_path
 from github_.models import ReviewComment
 from ranking.ranker import RankedFinding
 
@@ -18,8 +23,8 @@ logger = logging.getLogger(__name__)
 _SEVERITY_EMOJI = {
     "low": "🔵",
     "medium": "🟡",
-    "high": "🔴",
-    "critical": "🚨",
+    "high": "🟠",
+    "critical": "🔴",
 }
 
 _SUMMARY_HEADER = "## OpenRabbit Review\n\n"
@@ -27,22 +32,22 @@ _NO_FINDINGS_BODY = "## OpenRabbit Review\n\nNo significant issues found. Looks 
 
 
 class GitHubPublisher:
-    """Posts ranked findings as inline PR comments via the GitHub REST API.
+    """Posts ranked findings as inline PR comments via the GitHub REST API."""
 
-    Parameters
-    ----------
-    token:
-        GitHub personal access token.
-    owner:
-        Repository owner (user or organisation).
-    repo:
-        Repository name.
-    """
-
-    def __init__(self, token: str, owner: str, repo: str) -> None:
+    def __init__(
+        self,
+        token: str = "",
+        owner: str = "",
+        repo: str = "",
+        *,
+        client: GitHubClient | None = None,
+    ) -> None:
+        if not token and client is None:
+            raise ValueError("GitHubPublisher requires either a token or a GitHubClient")
         self._token = token
         self._owner = owner
         self._repo = repo
+        self._client = client
 
     async def publish(
         self,
@@ -50,62 +55,97 @@ class GitHubPublisher:
         pr_number: int,
         ranked: list[RankedFinding],
         head_sha: str,
+        valid_diff_lines: Mapping[str, AbstractSet[int]] | None = None,
+        replacement_spans: Mapping[tuple[str, int], tuple[int, int]] | None = None,
+        committable_suggestions: bool = True,
     ) -> None:
-        """Post a GitHub pull request review from *ranked* findings.
-
-        If *ranked* is empty, no API call is made. Otherwise one review is
-        posted with inline comments for each finding and a markdown summary
-        body.
-        """
+        """Post a GitHub pull request review from *ranked* findings."""
         if not ranked:
             logger.info("No findings to publish for PR #%d", pr_number)
             return
 
-        comments = [_to_review_comment(rf) for rf in ranked]
-        body = _build_summary(ranked)
+        comments: list[ReviewComment] = []
+        unanchored: list[RankedFinding] = []
+        for rf in ranked:
+            if valid_diff_lines is not None and not _is_line_in_diff(
+                rf.finding.file, rf.finding.line, valid_diff_lines
+            ):
+                unanchored.append(rf)
+            else:
+                span = (
+                    replacement_spans.get((normalize_repo_path(rf.finding.file), rf.finding.line))
+                    if replacement_spans is not None
+                    else None
+                )
+                comments.append(
+                    _to_review_comment(
+                        rf,
+                        span=span,
+                        committable=committable_suggestions,
+                    )
+                )
 
-        async with GitHubClient(token=self._token) as client:
-            review = await client.create_review(
+        body = _build_summary(ranked, unanchored=unanchored)
+
+        if self._client is not None:
+            review = await self._client.create_review(
                 self._owner,
                 self._repo,
                 pr_number,
                 body=body,
                 event="COMMENT",
-                comments=comments,
+                comments=comments or None,
                 commit_id=head_sha,
             )
-            logger.info(
-                "Posted review %d for PR #%d (%d comments)",
-                review.id,
-                pr_number,
-                len(comments),
-            )
+        else:
+            async with GitHubClient(token=self._token) as client:
+                review = await client.create_review(
+                    self._owner,
+                    self._repo,
+                    pr_number,
+                    body=body,
+                    event="COMMENT",
+                    comments=comments or None,
+                    commit_id=head_sha,
+                )
+        logger.info(
+            "Posted review %d for PR #%d (%d comments)",
+            review.id,
+            pr_number,
+            len(comments),
+        )
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+def _is_line_in_diff(
+    file_path: str,
+    line: int,
+    valid_diff_lines: Mapping[str, AbstractSet[int]],
+) -> bool:
+    if line <= 0:
+        return False
+    allowed = valid_diff_lines.get(normalize_repo_path(file_path))
+    return allowed is not None and line in allowed
 
 
-def _to_review_comment(rf: RankedFinding) -> ReviewComment:
-    f = rf.finding
-    emoji = _SEVERITY_EMOJI.get(f.severity.name, "⚠️")
-    body = (
-        f"{emoji} **[{f.severity.name.upper()}] {f.title}**\n\n"
-        f"{f.reason}\n\n"
-        f"**Suggestion:** {f.suggestion}"
+def _to_review_comment(
+    rf: RankedFinding,
+    *,
+    span: tuple[int, int] | None = None,
+    committable: bool = True,
+) -> ReviewComment:
+    return format_inline_review_comment(
+        rf.finding,
+        start_line=span[0] if span is not None else None,
+        end_line=span[1] if span is not None else None,
+        committable=committable,
     )
-    if f.fix:
-        body += f"\n\n```\n{f.fix}\n```"
-    return ReviewComment(
-        path=f.file,
-        body=body,
-        line=f.line if f.line > 0 else None,
-        side="RIGHT",
-    )
 
 
-def _build_summary(ranked: list[RankedFinding]) -> str:
+def _build_summary(
+    ranked: list[RankedFinding],
+    *,
+    unanchored: list[RankedFinding] | None = None,
+) -> str:
     count = len(ranked)
     lines = [
         _SUMMARY_HEADER,
@@ -117,4 +157,12 @@ def _build_summary(ranked: list[RankedFinding]) -> str:
         f = rf.finding
         emoji = _SEVERITY_EMOJI.get(f.severity.name, "⚠️")
         lines.append(f"| {emoji} {f.severity.name.upper()} | `{f.file}` | {f.line} | {f.title} |\n")
+    if unanchored:
+        lines.append("\n### File-Level / Outside-Diff Findings\n\n")
+        for rf in unanchored:
+            rendered = format_inline_review_comment(
+                rf.finding,
+                committable=False,
+            )
+            lines.append(f"{rendered.body}\n\n---\n\n")
     return "".join(lines)
