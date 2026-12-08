@@ -13,7 +13,10 @@ from api import (
     create_app,
     delivery_state_path,
 )
-from cli.commands.start import build_workspace_review_handler
+from cli.commands.start import (
+    build_workspace_inline_reply_handler,
+    build_workspace_review_handler,
+)
 from configs import Settings
 from github_ import GitHubAuthError, GitHubClient, RepositoryHandle
 
@@ -47,20 +50,25 @@ def run_server(settings: Settings, *, host: str, port: int) -> None:
     except GitHubAuthError as exc:
         raise ServerError(str(exc)) from exc
     try:
+        workspace = settings.resolved_workspace_root()
         handle = RepositoryHandle.from_full_name(target_repository, client)
         handler = build_workspace_review_handler(
             settings,
-            workspace=settings.resolved_workspace_root(),
+            workspace=workspace,
+        )
+        inline_reply_handler = build_workspace_inline_reply_handler(
+            settings,
+            handle=handle,
+            workspace=workspace,
         )
         dispatcher = WebhookEventDispatcher(
             expected_repository=target_repository,
             handle=handle,
             handler=handler,
+            on_review_comment_event=inline_reply_handler,
         )
         try:
-            delivery_store = SQLiteDeliveryStateStore(
-                delivery_state_path(settings.resolved_workspace_root())
-            )
+            delivery_store = SQLiteDeliveryStateStore(delivery_state_path(workspace))
         except DeliveryStateError as exc:
             raise ServerError("webhook delivery state could not be initialized") from exc
         uvicorn.run(

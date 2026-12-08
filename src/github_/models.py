@@ -207,6 +207,9 @@ class PullRequestReviewComment(_APIObject):
     body: str
     path: str
     line: int | None = None
+    start_line: int | None = None
+    original_line: int | None = None
+    in_reply_to_id: int | None = None
     commit_id: str | None = None
     html_url: str
     created_at: datetime

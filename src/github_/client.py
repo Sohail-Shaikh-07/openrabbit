@@ -452,6 +452,37 @@ class GitHubClient:
         )
         return _PR_REVIEW_COMMENTS.validate_python(pages)
 
+    async def get_pull_review_comment(
+        self,
+        owner: str,
+        repo: str,
+        comment_id: int,
+    ) -> PullRequestReviewComment:
+        if comment_id < 1:
+            raise ValueError("comment_id must be a positive integer")
+        data = await self._get(f"/repos/{owner}/{repo}/pulls/comments/{comment_id}")
+        return PullRequestReviewComment.model_validate(data)
+
+    async def create_pull_review_comment_reply(
+        self,
+        owner: str,
+        repo: str,
+        number: int,
+        comment_id: int,
+        *,
+        body: str,
+    ) -> PullRequestReviewComment:
+        if comment_id < 1:
+            raise ValueError("comment_id must be a positive integer")
+        if not body or not body.strip():
+            raise ValueError("reply body must not be empty")
+        data = await self._request(
+            "POST",
+            f"/repos/{owner}/{repo}/pulls/{number}/comments/{comment_id}/replies",
+            json={"body": body},
+        )
+        return PullRequestReviewComment.model_validate(data)
+
     async def list_issue_comments(
         self,
         owner: str,

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
-from dataclasses import dataclass, field
+import secrets
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -42,6 +44,7 @@ class CommandState:
     last_seen_comment_ids: dict[int, int] = field(default_factory=dict)
     completed_comment_ids: dict[int, frozenset[int]] = field(default_factory=dict)
     comment_failure_attempts: dict[int, dict[int, int]] = field(default_factory=dict)
+    completed_inline_triggers: dict[int, frozenset[str]] = field(default_factory=dict)
 
     @classmethod
     def empty(cls) -> CommandState:
@@ -61,18 +64,41 @@ class CommandState:
             pr_number
         ) or comment_id in self.completed_comment_ids.get(pr_number, frozenset())
 
+    def is_inline_trigger_completed(self, pr_number: int, trigger_key: str) -> bool:
+        return trigger_key in self.completed_inline_triggers.get(pr_number, frozenset())
+
+    def mark_inline_trigger_completed(
+        self,
+        pr_number: int,
+        trigger_key: str,
+        *,
+        max_per_pr: int = 500,
+    ) -> CommandState:
+        existing = self.completed_inline_triggers.get(pr_number, frozenset())
+        if trigger_key in existing:
+            return self
+        updated_keys = sorted({*existing, trigger_key}, key=_inline_trigger_sort_key)
+        if len(updated_keys) > max_per_pr:
+            updated_keys = updated_keys[-max_per_pr:]
+        triggers = {
+            pr: frozenset(keys) for pr, keys in self.completed_inline_triggers.items() if keys
+        }
+        triggers[pr_number] = frozenset(updated_keys)
+        return replace(self, completed_inline_triggers=triggers)
+
     def failure_attempts(self, pr_number: int, comment_id: int) -> int:
         return self.comment_failure_attempts.get(pr_number, {}).get(comment_id, 0)
 
     def pause(self, pr_number: int) -> CommandState:
         paused = set(self.paused_prs)
         paused.add(pr_number)
-        return CommandState(
+        return replace(
+            self,
             paused_prs=frozenset(paused),
-            ignored_prs=self.ignored_prs,
             last_seen_comment_ids=dict(self.last_seen_comment_ids),
-            completed_comment_ids=dict(self.completed_comment_ids),
+            completed_comment_ids=_copy_completed_comments(self.completed_comment_ids),
             comment_failure_attempts=_copy_failure_attempts(self.comment_failure_attempts),
+            completed_inline_triggers=_copy_inline_triggers(self.completed_inline_triggers),
         )
 
     def resume(self, pr_number: int) -> CommandState:
@@ -80,23 +106,26 @@ class CommandState:
         ignored = set(self.ignored_prs)
         paused.discard(pr_number)
         ignored.discard(pr_number)
-        return CommandState(
+        return replace(
+            self,
             paused_prs=frozenset(paused),
             ignored_prs=frozenset(ignored),
             last_seen_comment_ids=dict(self.last_seen_comment_ids),
-            completed_comment_ids=dict(self.completed_comment_ids),
+            completed_comment_ids=_copy_completed_comments(self.completed_comment_ids),
             comment_failure_attempts=_copy_failure_attempts(self.comment_failure_attempts),
+            completed_inline_triggers=_copy_inline_triggers(self.completed_inline_triggers),
         )
 
     def ignore(self, pr_number: int) -> CommandState:
         ignored = set(self.ignored_prs)
         ignored.add(pr_number)
-        return CommandState(
-            paused_prs=self.paused_prs,
+        return replace(
+            self,
             ignored_prs=frozenset(ignored),
             last_seen_comment_ids=dict(self.last_seen_comment_ids),
-            completed_comment_ids=dict(self.completed_comment_ids),
+            completed_comment_ids=_copy_completed_comments(self.completed_comment_ids),
             comment_failure_attempts=_copy_failure_attempts(self.comment_failure_attempts),
+            completed_inline_triggers=_copy_inline_triggers(self.completed_inline_triggers),
         )
 
     def mark_comment_seen(self, pr_number: int, comment_id: int) -> CommandState:
@@ -112,12 +141,12 @@ class CommandState:
             for value, attempts in failures.get(pr_number, {}).items()
             if value > cursors[pr_number]
         }
-        return CommandState(
-            paused_prs=self.paused_prs,
-            ignored_prs=self.ignored_prs,
+        return replace(
+            self,
             last_seen_comment_ids=cursors,
             completed_comment_ids=_without_empty_sets(completed),
             comment_failure_attempts=_without_empty_mappings(failures),
+            completed_inline_triggers=_copy_inline_triggers(self.completed_inline_triggers),
         )
 
     def mark_comment_completed(self, pr_number: int, comment_id: int) -> CommandState:
@@ -127,24 +156,24 @@ class CommandState:
         completed[pr_number] = completed.get(pr_number, frozenset()) | {comment_id}
         failures = _copy_failure_attempts(self.comment_failure_attempts)
         failures.get(pr_number, {}).pop(comment_id, None)
-        return CommandState(
-            paused_prs=self.paused_prs,
-            ignored_prs=self.ignored_prs,
+        return replace(
+            self,
             last_seen_comment_ids=dict(self.last_seen_comment_ids),
             completed_comment_ids=completed,
             comment_failure_attempts=_without_empty_mappings(failures),
+            completed_inline_triggers=_copy_inline_triggers(self.completed_inline_triggers),
         )
 
     def record_comment_failure(self, pr_number: int, comment_id: int) -> CommandState:
         failures = _copy_failure_attempts(self.comment_failure_attempts)
         pr_failures = failures.setdefault(pr_number, {})
         pr_failures[comment_id] = pr_failures.get(comment_id, 0) + 1
-        return CommandState(
-            paused_prs=self.paused_prs,
-            ignored_prs=self.ignored_prs,
+        return replace(
+            self,
             last_seen_comment_ids=dict(self.last_seen_comment_ids),
-            completed_comment_ids=dict(self.completed_comment_ids),
+            completed_comment_ids=_copy_completed_comments(self.completed_comment_ids),
             comment_failure_attempts=failures,
+            completed_inline_triggers=_copy_inline_triggers(self.completed_inline_triggers),
         )
 
     def advance_comment_cursor(
@@ -169,6 +198,12 @@ def _copy_completed_comments(
     return {pr_number: frozenset(comment_ids) for pr_number, comment_ids in values.items()}
 
 
+def _copy_inline_triggers(
+    values: dict[int, frozenset[str]],
+) -> dict[int, frozenset[str]]:
+    return {pr_number: frozenset(keys) for pr_number, keys in values.items() if keys}
+
+
 def _copy_failure_attempts(values: dict[int, dict[int, int]]) -> dict[int, dict[int, int]]:
     return {pr_number: dict(attempts) for pr_number, attempts in values.items()}
 
@@ -179,6 +214,13 @@ def _without_empty_sets(values: dict[int, frozenset[int]]) -> dict[int, frozense
 
 def _without_empty_mappings(values: dict[int, dict[int, int]]) -> dict[int, dict[int, int]]:
     return {pr_number: attempts for pr_number, attempts in values.items() if attempts}
+
+
+def _inline_trigger_sort_key(trigger_key: str) -> tuple[int, str]:
+    _, sep, raw_id = trigger_key.rpartition(":")
+    if sep and raw_id.isdigit():
+        return (int(raw_id), trigger_key)
+    return (0, trigger_key)
 
 
 class CommandStateStore(Protocol):
@@ -237,16 +279,22 @@ class FileCommandStateStore:
             }
             for pr_number, pr_failures in raw.get("comment_failure_attempts", {}).items()
         }
+        inline_triggers = {
+            int(pr_number): frozenset(str(key) for key in keys if str(key).strip())
+            for pr_number, keys in raw.get("completed_inline_triggers", {}).items()
+            if isinstance(keys, list) and keys
+        }
         return CommandState(
             paused_prs=paused,
             ignored_prs=ignored,
             last_seen_comment_ids=cursors,
             completed_comment_ids=completed,
             comment_failure_attempts=failures,
+            completed_inline_triggers=inline_triggers,
         )
 
     def save(self, state: CommandState) -> None:
-        payload = {
+        payload: dict[str, object] = {
             "version": self.SCHEMA_VERSION,
             "paused_prs": sorted(state.paused_prs),
             "ignored_prs": sorted(state.ignored_prs),
@@ -265,11 +313,20 @@ class FileCommandStateStore:
                 }
                 for pr, pr_failures in sorted(state.comment_failure_attempts.items())
             },
+            "completed_inline_triggers": {
+                str(pr): sorted(keys)
+                for pr, keys in sorted(state.completed_inline_triggers.items())
+                if keys
+            },
         }
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(self._path.suffix + ".tmp")
-        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-        tmp.replace(self._path)
+        tmp = self._path.with_name(f".{self._path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+        try:
+            tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+            tmp.replace(self._path)
+        finally:
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
 
 
 def parse_openrabbit_command(body: str) -> PullRequestCommand | None:
