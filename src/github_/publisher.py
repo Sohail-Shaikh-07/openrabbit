@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 
 from github_.client import GitHubClient
-from github_.inline_comments import format_inline_review_comment
+from github_.inline_comments import format_inline_review_comment, normalize_repo_path
 from github_.models import ReviewComment
 from ranking.ranker import RankedFinding
 
@@ -56,6 +56,7 @@ class GitHubPublisher:
         ranked: list[RankedFinding],
         head_sha: str,
         valid_diff_lines: Mapping[str, AbstractSet[int]] | None = None,
+        replacement_spans: Mapping[tuple[str, int], tuple[int, int]] | None = None,
         committable_suggestions: bool = True,
     ) -> None:
         """Post a GitHub pull request review from *ranked* findings."""
@@ -71,7 +72,18 @@ class GitHubPublisher:
             ):
                 unanchored.append(rf)
             else:
-                comments.append(_to_review_comment(rf, committable=committable_suggestions))
+                span = (
+                    replacement_spans.get((normalize_repo_path(rf.finding.file), rf.finding.line))
+                    if replacement_spans is not None
+                    else None
+                )
+                comments.append(
+                    _to_review_comment(
+                        rf,
+                        span=span,
+                        committable=committable_suggestions,
+                    )
+                )
 
         body = _build_summary(ranked, unanchored=unanchored)
 
@@ -104,13 +116,6 @@ class GitHubPublisher:
         )
 
 
-def _normalize_repo_path(path: str) -> str:
-    cleaned = path.strip().replace("\\", "/")
-    while cleaned.startswith("./"):
-        cleaned = cleaned[2:]
-    return cleaned.lstrip("/")
-
-
 def _is_line_in_diff(
     file_path: str,
     line: int,
@@ -118,17 +123,20 @@ def _is_line_in_diff(
 ) -> bool:
     if line <= 0:
         return False
-    allowed = valid_diff_lines.get(_normalize_repo_path(file_path))
+    allowed = valid_diff_lines.get(normalize_repo_path(file_path))
     return allowed is not None and line in allowed
 
 
 def _to_review_comment(
     rf: RankedFinding,
     *,
+    span: tuple[int, int] | None = None,
     committable: bool = True,
 ) -> ReviewComment:
     return format_inline_review_comment(
         rf.finding,
+        start_line=span[0] if span is not None else None,
+        end_line=span[1] if span is not None else None,
         committable=committable,
     )
 

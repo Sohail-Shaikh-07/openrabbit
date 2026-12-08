@@ -38,9 +38,18 @@ def _finding(
     )
 
 
-def test_single_line_fix_emits_committable_suggestion_preserving_indentation() -> None:
-    comment = format_inline_review_comment(_finding())
+def test_single_line_fix_emits_committable_suggestion_when_verified_preserving_indentation() -> (
+    None
+):
+    # Unverified finding keeps fix in a fenced code block so approximate anchors stay safe.
+    unverified = format_inline_review_comment(_finding())
+    assert "```suggestion" not in unverified.body
+    assert "```python\n" in unverified.body
+
+    # Explicitly verified single-line replacement emits ```suggestion without start_line.
+    comment = format_inline_review_comment(_finding(), start_line=42, end_line=42)
     assert comment.path == "src/github_/manifest.py"
+    assert comment.start_line is None
     assert comment.line == 42
     assert comment.side == "RIGHT"
     assert "🔴 **Critical** `github_/manifest.py:42`" in comment.body

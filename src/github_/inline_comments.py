@@ -136,7 +136,8 @@ def extract_openrabbit_comment_meta(body: str | None) -> OpenRabbitCommentMeta |
     )
 
 
-def _normalize_path(file_path: str) -> str:
+def normalize_repo_path(file_path: str) -> str:
+    """Normalize a repository-relative path to clean POSIX form."""
     cleaned = file_path.strip().replace("\\", "/")
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
@@ -144,7 +145,7 @@ def _normalize_path(file_path: str) -> str:
 
 
 def _compact_location_chip(file_path: str, line: int, start_line: int | None) -> str:
-    normalized = _normalize_path(file_path)
+    normalized = normalize_repo_path(file_path)
     parts = [p for p in normalized.split("/") if p]
     short_path = "/".join(parts[-2:]) if len(parts) >= 2 else (parts[0] if parts else "file")
     safe_path = short_path.replace("`", "")
@@ -179,9 +180,9 @@ def _is_safe_committable_suggestion(
     snippet: str,
     *,
     anchored_line: int | None,
-    start_line: int | None,
+    has_verified_span: bool,
 ) -> bool:
-    if anchored_line is None or anchored_line < 1:
+    if not has_verified_span or anchored_line is None or anchored_line < 1:
         return False
     if not snippet or "```" in snippet:
         return False
@@ -190,9 +191,7 @@ def _is_safe_committable_suggestion(
         stripped = ln.lstrip()
         if stripped.startswith(("@@ ", "--- ", "+++ ")):
             return False
-    if start_line is not None and 1 <= start_line < anchored_line:
-        return True
-    return len(raw_lines) == 1
+    return True
 
 
 def build_agent_fix_prompt(
@@ -203,7 +202,7 @@ def build_agent_fix_prompt(
     unanchored: bool = False,
 ) -> str:
     """Build a self-contained copy-pasteable AI prompt for fixing ``finding``."""
-    normalized_path = _normalize_path(finding.file)
+    normalized_path = normalize_repo_path(finding.file)
     target_end = 0 if unanchored else (end_line if end_line is not None else finding.line)
     if target_end >= 1:
         if start_line is not None and 1 <= start_line < target_end:
@@ -230,10 +229,11 @@ def format_inline_review_comment(
     end_line: int | None = None,
     unanchored: bool = False,
     committable: bool = True,
+    verified_replacement: bool = False,
     include_agent_prompt: bool = True,
 ) -> ReviewComment:
     """Format ``finding`` into a GitHub :class:`ReviewComment` with rich UX."""
-    normalized_file = _normalize_path(finding.file)
+    normalized_file = normalize_repo_path(finding.file)
     if unanchored:
         target_line: int | None = None
     elif end_line is not None:
@@ -241,6 +241,12 @@ def format_inline_review_comment(
     else:
         target_line = finding.line if finding.line > 0 else None
 
+    explicit_span_verified = (
+        not unanchored
+        and start_line is not None
+        and end_line is not None
+        and 1 <= start_line <= end_line
+    )
     effective_start = (
         start_line
         if (start_line is not None and target_line is not None and 1 <= start_line < target_line)
@@ -264,7 +270,7 @@ def format_inline_review_comment(
         if committable and _is_safe_committable_suggestion(
             cleaned_fix,
             anchored_line=target_line,
-            start_line=effective_start,
+            has_verified_span=verified_replacement or explicit_span_verified,
         ):
             sections.extend(["", f"```suggestion\n{cleaned_fix}\n```"])
         else:

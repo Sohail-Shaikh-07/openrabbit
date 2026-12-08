@@ -38,6 +38,7 @@ from github_.inline_comments import (
     build_agent_fix_prompt,
     extract_openrabbit_comment_meta,
     format_inline_review_comment,
+    normalize_repo_path,
 )
 from github_.manifest import (
     GITHUB_APP_MANIFEST_EVENTS,
@@ -256,6 +257,7 @@ __all__ = [
     "is_webhook_event_allowed",
     "is_webhook_payload_within_limit",
     "mint_installation_access_token",
+    "normalize_repo_path",
     "parse_openrabbit_command",
     "parse_patch",
     "render_manifest_registration_page",
