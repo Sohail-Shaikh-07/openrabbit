@@ -31,6 +31,14 @@ from github_.client import (
     GitHubClient,
 )
 from github_.diff import DiffLine, Hunk, LineKind, parse_patch
+from github_.inline_comments import (
+    OPENRABBIT_META_PREFIX,
+    OPENRABBIT_META_SUFFIX,
+    OpenRabbitCommentMeta,
+    build_agent_fix_prompt,
+    extract_openrabbit_comment_meta,
+    format_inline_review_comment,
+)
 from github_.manifest import (
     GITHUB_APP_MANIFEST_EVENTS,
     GITHUB_APP_MANIFEST_PERMISSIONS,
@@ -142,6 +150,8 @@ __all__ = [
     "GITHUB_APP_MANIFEST_PERMISSIONS",
     "GITHUB_SIGNATURE_PREFIX",
     "MAX_ANNOTATIONS_PER_BATCH",
+    "OPENRABBIT_META_PREFIX",
+    "OPENRABBIT_META_SUFFIX",
     "PR_SUMMARY_COMMENT_MARKER",
     "PR_SUMMARY_END_MARKER",
     "PR_SUMMARY_SHORT_END_MARKER",
@@ -190,6 +200,7 @@ __all__ = [
     "LinkedIssueReference",
     "ManifestExchangeError",
     "ManifestStateStore",
+    "OpenRabbitCommentMeta",
     "PRSummarySyncResult",
     "ParsedFile",
     "PollEvent",
@@ -221,6 +232,7 @@ __all__ = [
     "TicketStatus",
     "User",
     "WalkthroughV2",
+    "build_agent_fix_prompt",
     "build_approvability_check_spec",
     "build_correctness_check_spec",
     "build_custom_agent_check_spec",
@@ -232,8 +244,10 @@ __all__ = [
     "estimate_review_effort",
     "evaluate_ticket_compliance",
     "exchange_manifest_code",
+    "extract_openrabbit_comment_meta",
     "extract_summary_section",
     "finding_to_annotation",
+    "format_inline_review_comment",
     "generate_app_jwt",
     "generate_mermaid_sequence_diagram",
     "github_manifest_target_url",
