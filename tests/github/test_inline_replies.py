@@ -252,7 +252,11 @@ async def test_client_get_and_reply_pull_review_comment_and_nested_root_walk() -
                 fix_pr_url="https://github.com/o/r/pull/13",
             )
 
-        processor = InlineReplyProcessor(handle, fix_handler=_fix_handler)
+        processor = InlineReplyProcessor(
+            handle,
+            fix_handler=_fix_handler,
+            bot_logins=("openrabbit[bot]", "custom-bot-user"),
+        )
         event = ReviewCommentWebhookEvent(
             event_name="pull_request_review_comment",
             action="created",
@@ -335,6 +339,102 @@ async def test_anti_hijack_guards_ignore_human_threads_and_unmentioned_reviews()
     res2 = await processor.process(human_review_body)
     assert res2.status == "ignored_non_openrabbit_thread"
     handle.create_issue_comment.assert_not_called()
+
+    # Human root comment containing copied OpenRabbit metadata tag -> STILL ignored!
+    spoofed_body = format_inline_review_comment(_sample_finding(), verified_replacement=True).body
+    handle.get_pull_review_comment.return_value = PullRequestReviewComment.model_validate(
+        _review_comment_json(
+            350,
+            login="malicious-human",
+            body=spoofed_body,
+        )
+    )
+    spoofed_reply = ReviewCommentWebhookEvent(
+        event_name="pull_request_review_comment",
+        action="created",
+        repository="o/r",
+        pr_number=12,
+        comment_id=351,
+        author_login="alice",
+        body="fix it for me",
+        path="src/db/queries.py",
+        line=42,
+        in_reply_to_id=350,
+    )
+    res3 = await processor.process(spoofed_reply)
+    assert res3.status == "ignored_non_openrabbit_thread"
+    handle.create_pull_review_comment_reply.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_same_comment_and_cross_pr_pause_do_not_race() -> None:
+    import asyncio
+
+    openrabbit_root = format_inline_review_comment(_sample_finding(), verified_replacement=True)
+    handle = AsyncMock(spec=RepositoryHandle)
+    handle.full_name = "o/r"
+
+    async def _slow_fetch(cid: int) -> PullRequestReviewComment:
+        await asyncio.sleep(0.02)
+        return PullRequestReviewComment.model_validate(
+            _review_comment_json(cid, body=openrabbit_root.body)
+        )
+
+    handle.get_pull_review_comment.side_effect = _slow_fetch
+    handle.create_pull_review_comment_reply.return_value = PullRequestReviewComment.model_validate(
+        _review_comment_json(999, body="ok", in_reply_to_id=499)
+    )
+
+    fix_calls = 0
+
+    async def _slow_fix(req: InlineFixRequest, _h: RepositoryHandle) -> str:
+        nonlocal fix_calls
+        fix_calls += 1
+        await asyncio.sleep(0.02)
+        return f"Fixed {req.trigger_comment_id}"
+
+    processor = InlineReplyProcessor(handle, fix_handler=_slow_fix)
+
+    # 1. Two concurrent deliveries for the SAME comment ID -> only 1 runs fix_handler.
+    same_event = ReviewCommentWebhookEvent(
+        event_name="pull_request_review_comment",
+        action="created",
+        repository="o/r",
+        pr_number=12,
+        comment_id=701,
+        author_login="alice",
+        body="fix it for me",
+        in_reply_to_id=499,
+    )
+    r_a, r_b = await asyncio.gather(processor.process(same_event), processor.process(same_event))
+    assert sorted([r_a.status, r_b.status]) == ["handled", "ignored_duplicate"]
+    assert fix_calls == 1
+
+    # 2. Concurrent /openrabbit pause on two different PRs -> BOTH PRs remain paused!
+    pause_pr_12 = ReviewCommentWebhookEvent(
+        event_name="pull_request_review_comment",
+        action="created",
+        repository="o/r",
+        pr_number=12,
+        comment_id=702,
+        author_login="alice",
+        body="/openrabbit pause",
+        in_reply_to_id=499,
+    )
+    pause_pr_13 = ReviewCommentWebhookEvent(
+        event_name="pull_request_review_comment",
+        action="created",
+        repository="o/r",
+        pr_number=13,
+        comment_id=703,
+        author_login="bob",
+        body="/openrabbit pause",
+        in_reply_to_id=499,
+    )
+    await asyncio.gather(processor.process(pause_pr_12), processor.process(pause_pr_13))
+    final_state = processor._command_store.load()
+    assert final_state.is_paused(12)
+    assert final_state.is_paused(13)
 
 
 @pytest.mark.asyncio

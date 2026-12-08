@@ -21,8 +21,10 @@ review bodies when explicitly mentioning ``@openrabbit`` / ``/openrabbit``):
 
 from __future__ import annotations
 
+import asyncio
 import re
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -426,13 +428,13 @@ async def resolve_inline_thread_context(
             reply_target_id = fetched.id
             current_id = fetched.in_reply_to_id
 
-    meta = extract_openrabbit_comment_meta(root_comment.body) if root_comment is not None else None
     is_openrabbit_thread = bool(
-        meta is not None
-        or (
-            root_comment is not None
-            and root_comment.user.login.strip().casefold() in normalized_bots
-        )
+        root_comment is not None and root_comment.user.login.strip().casefold() in normalized_bots
+    )
+    meta = (
+        extract_openrabbit_comment_meta(root_comment.body)
+        if is_openrabbit_thread and root_comment is not None
+        else None
     )
 
     resolved_path = safe_inline_repo_path(
@@ -461,7 +463,9 @@ async def resolve_inline_thread_context(
         resolved_start_line = root_comment.start_line
 
     extracted_suggestion = (
-        extract_committable_suggestion(root_comment.body) if root_comment is not None else None
+        extract_committable_suggestion(root_comment.body)
+        if is_openrabbit_thread and root_comment is not None
+        else None
     )
 
     thread_messages: list[tuple[str, str]] = []
@@ -583,6 +587,27 @@ class InlineReplyProcessor:
         self._bot_logins = frozenset(
             login.strip().casefold() for login in bot_logins if login.strip()
         )
+        self._state_lock = asyncio.Lock()
+        self._trigger_locks: dict[str, asyncio.Lock] = {}
+        self._trigger_refcounts: dict[str, int] = {}
+
+    @asynccontextmanager
+    async def _acquire_trigger_lock(self, lock_key: str) -> AsyncIterator[None]:
+        lock = self._trigger_locks.get(lock_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._trigger_locks[lock_key] = lock
+        self._trigger_refcounts[lock_key] = self._trigger_refcounts.get(lock_key, 0) + 1
+        try:
+            async with lock:
+                yield
+        finally:
+            remaining = self._trigger_refcounts.get(lock_key, 1) - 1
+            if remaining <= 0:
+                self._trigger_refcounts.pop(lock_key, None)
+                self._trigger_locks.pop(lock_key, None)
+            else:
+                self._trigger_refcounts[lock_key] = remaining
 
     async def __call__(self, event: InlineReplyEventLike) -> None:
         """Adapter matching ``ReviewCommentEventHandler`` in :mod:`api.dispatch`."""
@@ -594,174 +619,169 @@ class InlineReplyProcessor:
         if trigger is None:
             return InlineReplyResult(status="ignored_no_trigger")
 
-        trigger_key = f"{event.event_name}:{event.comment_id}"
-        state = self._command_store.load()
-        if state.is_inline_trigger_completed(event.pr_number, trigger_key):
-            return InlineReplyResult(status="ignored_duplicate", kind=trigger.kind)
-
         if event.event_name == "pull_request_review" and not trigger.explicit_mention:
             return InlineReplyResult(
                 status="ignored_non_openrabbit_thread",
                 kind=trigger.kind,
             )
 
-        context = await resolve_inline_thread_context(
-            self._handle,
-            event,
-            bot_logins=self._bot_logins,
-            include_thread_history=(trigger.kind == "thread_question"),
-        )
-        if not trigger.explicit_mention and not context.is_openrabbit_thread:
-            return InlineReplyResult(
-                status="ignored_non_openrabbit_thread",
-                kind=trigger.kind,
-            )
+        trigger_key = f"{event.event_name}:{event.comment_id}"
+        lock_key = f"{event.repository}:{event.pr_number}:{trigger_key}"
 
-        if trigger.kind == "pr_command" and trigger.pr_command is not None:
-            cmd = trigger.pr_command
-            if cmd.kind == "pause":
-                state = state.pause(event.pr_number).mark_inline_trigger_completed(
+        async with self._acquire_trigger_lock(lock_key):
+            async with self._state_lock:
+                if self._command_store.load().is_inline_trigger_completed(
                     event.pr_number, trigger_key
-                )
-                self._command_store.save(state)
-                reply_id = await self._post_reply(
-                    event,
-                    context,
-                    "Paused automatic OpenRabbit reviews on this pull request.",
-                )
-                return InlineReplyResult(
-                    status="handled",
-                    kind="pr_command",
-                    reply_comment_id=reply_id,
-                )
-            if cmd.kind == "resume":
-                state = state.resume(event.pr_number).mark_inline_trigger_completed(
-                    event.pr_number, trigger_key
-                )
-                self._command_store.save(state)
-                reply_id = await self._post_reply(
-                    event,
-                    context,
-                    "Resumed OpenRabbit reviews on this pull request.",
-                )
-                return InlineReplyResult(
-                    status="handled",
-                    kind="pr_command",
-                    reply_comment_id=reply_id,
-                )
-            if cmd.kind == "ignore":
-                state = state.ignore(event.pr_number).mark_inline_trigger_completed(
-                    event.pr_number, trigger_key
-                )
-                self._command_store.save(state)
-                reply_id = await self._post_reply(
-                    event,
-                    context,
-                    "Ignoring automatic OpenRabbit reviews on this pull request.",
-                )
-                return InlineReplyResult(
-                    status="handled",
-                    kind="pr_command",
-                    reply_comment_id=reply_id,
-                )
+                ):
+                    return InlineReplyResult(status="ignored_duplicate", kind=trigger.kind)
 
-        if state.is_ignored(event.pr_number) or state.is_paused(event.pr_number):
-            state = state.mark_inline_trigger_completed(event.pr_number, trigger_key)
-            self._command_store.save(state)
-            _log.info(
-                "inline_replies.skipped_paused",
-                repo=event.repository,
-                pr=event.pr_number,
-                comment_id=event.comment_id,
-                kind=trigger.kind,
+            context = await resolve_inline_thread_context(
+                self._handle,
+                event,
+                bot_logins=self._bot_logins,
+                include_thread_history=(trigger.kind == "thread_question"),
             )
-            return InlineReplyResult(status="ignored_paused", kind=trigger.kind)
+            if not trigger.explicit_mention and not context.is_openrabbit_thread:
+                return InlineReplyResult(
+                    status="ignored_non_openrabbit_thread",
+                    kind=trigger.kind,
+                )
 
-        reply_comment_id: int | None = None
-        fix_request: InlineFixRequest | None = None
+            if trigger.kind == "pr_command" and trigger.pr_command is not None:
+                cmd = trigger.pr_command
+                if cmd.kind in {"pause", "resume", "ignore"}:
+                    async with self._state_lock:
+                        fresh = self._command_store.load()
+                        if cmd.kind == "pause":
+                            mutated = fresh.pause(event.pr_number)
+                            ack_msg = "Paused automatic OpenRabbit reviews on this pull request."
+                        elif cmd.kind == "resume":
+                            mutated = fresh.resume(event.pr_number)
+                            ack_msg = "Resumed OpenRabbit reviews on this pull request."
+                        else:
+                            mutated = fresh.ignore(event.pr_number)
+                            ack_msg = "Ignoring automatic OpenRabbit reviews on this pull request."
+                        self._command_store.save(
+                            mutated.mark_inline_trigger_completed(event.pr_number, trigger_key)
+                        )
+                    reply_id = await self._post_reply(event, context, ack_msg)
+                    return InlineReplyResult(
+                        status="handled",
+                        kind="pr_command",
+                        reply_comment_id=reply_id,
+                    )
 
-        if trigger.kind == "fix_it":
-            fix_request = InlineFixRequest(
-                repository=event.repository,
-                pr_number=event.pr_number,
-                trigger_comment_id=event.comment_id,
-                thread_root_comment_id=context.reply_to_comment_id,
-                requested_by=event.author_login,
-                path=context.path,
-                line=context.line,
-                start_line=context.start_line,
-                commit_id=event.commit_id,
-                finding_meta=context.finding_meta,
-                parent_comment_body=(
-                    context.root_comment.body if context.root_comment is not None else None
-                ),
-                extracted_suggestion=context.extracted_suggestion,
-                user_instruction=trigger.instruction,
-                installation_id=event.installation_id,
-            )
-            if self._fix_handler is not None:
-                outcome = await self._fix_handler(fix_request, self._handle)
+            async with self._state_lock:
+                fresh_state = self._command_store.load()
+                if fresh_state.is_ignored(event.pr_number) or fresh_state.is_paused(
+                    event.pr_number
+                ):
+                    self._command_store.save(
+                        fresh_state.mark_inline_trigger_completed(event.pr_number, trigger_key)
+                    )
+                    is_paused_or_ignored = True
+                else:
+                    is_paused_or_ignored = False
+
+            if is_paused_or_ignored:
+                _log.info(
+                    "inline_replies.skipped_paused",
+                    repo=event.repository,
+                    pr=event.pr_number,
+                    comment_id=event.comment_id,
+                    kind=trigger.kind,
+                )
+                return InlineReplyResult(status="ignored_paused", kind=trigger.kind)
+
+            reply_comment_id: int | None = None
+            fix_request: InlineFixRequest | None = None
+
+            if trigger.kind == "fix_it":
+                fix_request = InlineFixRequest(
+                    repository=event.repository,
+                    pr_number=event.pr_number,
+                    trigger_comment_id=event.comment_id,
+                    thread_root_comment_id=context.reply_to_comment_id,
+                    requested_by=event.author_login,
+                    path=context.path,
+                    line=context.line,
+                    start_line=context.start_line,
+                    commit_id=event.commit_id,
+                    finding_meta=context.finding_meta,
+                    parent_comment_body=(
+                        context.root_comment.body if context.root_comment is not None else None
+                    ),
+                    extracted_suggestion=context.extracted_suggestion,
+                    user_instruction=trigger.instruction,
+                    installation_id=event.installation_id,
+                )
+                if self._fix_handler is not None:
+                    outcome = await self._fix_handler(fix_request, self._handle)
+                    reply_text = (
+                        outcome.reply_body
+                        if isinstance(outcome, InlineFixOutcome)
+                        else (outcome or "")
+                    )
+                else:
+                    reply_text = format_default_fix_acknowledgement(fix_request)
+                if reply_text.strip():
+                    reply_comment_id = await self._post_reply(event, context, reply_text)
+
+            elif trigger.kind == "thread_question":
+                if self._thread_question_handler is not None:
+                    reply_text = await self._thread_question_handler(
+                        context,
+                        trigger.question,
+                        self._handle,
+                    )
+                else:
+                    reply_text = "Inline Q&A is not configured on this OpenRabbit server."
+                if reply_text.strip():
+                    reply_comment_id = await self._post_reply(event, context, reply_text)
+
+            elif trigger.kind == "learn":
+                scoped_instruction = _format_scoped_learning(trigger.instruction, context.path)
+                recorded = False
+                if self._learning_recorder is not None:
+                    recorded = self._learning_recorder(
+                        self._handle.full_name,
+                        event.pr_number,
+                        event.comment_id,
+                        event.author_login,
+                        scoped_instruction,
+                    )
                 reply_text = (
-                    outcome.reply_body if isinstance(outcome, InlineFixOutcome) else (outcome or "")
+                    f"Recorded this learning for future reviews on `{self._handle.full_name}`."
+                    if recorded
+                    else "Repository learnings are currently disabled in OpenRabbit settings."
                 )
-            else:
-                reply_text = format_default_fix_acknowledgement(fix_request)
-            if reply_text.strip():
                 reply_comment_id = await self._post_reply(event, context, reply_text)
 
-        elif trigger.kind == "thread_question":
-            if self._thread_question_handler is not None:
-                reply_text = await self._thread_question_handler(
-                    context,
-                    trigger.question,
-                    self._handle,
-                )
-            else:
-                reply_text = "Inline Q&A is not configured on this OpenRabbit server."
-            if reply_text.strip():
-                reply_comment_id = await self._post_reply(event, context, reply_text)
+            elif trigger.kind == "pr_command" and trigger.pr_command is not None:
+                reply_text = ""
+                if self._pr_command_executor is not None:
+                    result_text = await self._pr_command_executor(
+                        trigger.pr_command,
+                        event.pr_number,
+                        self._handle,
+                    )
+                    reply_text = result_text or ""
+                if reply_text.strip():
+                    reply_comment_id = await self._post_reply(event, context, reply_text)
 
-        elif trigger.kind == "learn":
-            scoped_instruction = _format_scoped_learning(trigger.instruction, context.path)
-            recorded = False
-            if self._learning_recorder is not None:
-                recorded = self._learning_recorder(
-                    self._handle.full_name,
+            async with self._state_lock:
+                latest_state = self._command_store.load().mark_inline_trigger_completed(
                     event.pr_number,
-                    event.comment_id,
-                    event.author_login,
-                    scoped_instruction,
+                    trigger_key,
                 )
-            reply_text = (
-                f"Recorded this learning for future reviews on `{self._handle.full_name}`."
-                if recorded
-                else "Repository learnings are currently disabled in OpenRabbit settings."
+                self._command_store.save(latest_state)
+
+            return InlineReplyResult(
+                status="handled",
+                kind=trigger.kind,
+                reply_comment_id=reply_comment_id,
+                fix_request=fix_request,
             )
-            reply_comment_id = await self._post_reply(event, context, reply_text)
-
-        elif trigger.kind == "pr_command" and trigger.pr_command is not None:
-            reply_text = ""
-            if self._pr_command_executor is not None:
-                result_text = await self._pr_command_executor(
-                    trigger.pr_command,
-                    event.pr_number,
-                    self._handle,
-                )
-                reply_text = result_text or ""
-            if reply_text.strip():
-                reply_comment_id = await self._post_reply(event, context, reply_text)
-
-        latest_state = self._command_store.load().mark_inline_trigger_completed(
-            event.pr_number,
-            trigger_key,
-        )
-        self._command_store.save(latest_state)
-        return InlineReplyResult(
-            status="handled",
-            kind=trigger.kind,
-            reply_comment_id=reply_comment_id,
-            fix_request=fix_request,
-        )
 
     async def _post_reply(
         self,
