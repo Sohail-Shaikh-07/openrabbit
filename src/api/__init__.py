@@ -32,6 +32,10 @@ from api.dispatch import (
     map_webhook_event,
 )
 from api.server import (
+    GITHUB_APP_CALLBACK_PATH,
+    GITHUB_APP_MANIFEST_PATH,
+    GITHUB_APP_SETUP_PATH,
+    GITHUB_APP_STATUS_PATH,
     GITHUB_WEBHOOK_PATH,
     HEALTH_PATH,
     HealthResponse,
@@ -43,6 +47,10 @@ __all__ = [
     "DEFAULT_PROCESSING_TIMEOUT",
     "DEFAULT_RETENTION_LIMIT",
     "DELIVERY_STATE_FILENAME",
+    "GITHUB_APP_CALLBACK_PATH",
+    "GITHUB_APP_MANIFEST_PATH",
+    "GITHUB_APP_SETUP_PATH",
+    "GITHUB_APP_STATUS_PATH",
     "GITHUB_WEBHOOK_PATH",
     "HEALTH_PATH",
     "CheckRunEventHandler",

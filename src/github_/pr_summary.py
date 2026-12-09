@@ -95,7 +95,12 @@ def _clean_summary_for_description(summary_markdown: str) -> str:
         for line in summary_markdown.strip().splitlines()
         if line.strip() != PR_SUMMARY_COMMENT_MARKER
     ]
-    return "\n".join(lines).strip()
+    cleaned = "\n".join(lines).strip()
+    all_markers = tuple(marker for pair in _MARKER_PAIRS for marker in pair)
+    while any(marker in cleaned for marker in all_markers):
+        for marker in all_markers:
+            cleaned = cleaned.replace(marker, "")
+    return cleaned.strip()
 
 
 def _ensure_comment_marker(summary_markdown: str) -> str:

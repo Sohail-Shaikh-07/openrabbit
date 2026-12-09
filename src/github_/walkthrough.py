@@ -452,7 +452,7 @@ def evaluate_ticket_compliance(
 
 
 def _sanitize_mermaid_text(value: str, *, max_len: int = 48) -> str:
-    cleaned = re.sub(r"[<>\"'`#;{}\[\]\r\n|]+", " ", value)
+    cleaned = re.sub(r"[<>\"'`#;%{}\[\]\r\n|]+", " ", value)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if len(cleaned) > max_len:
         cleaned = cleaned[: max_len - 3].rstrip() + "..."
@@ -633,11 +633,22 @@ def render_walkthrough_v2_sections(walkthrough_v2: Mapping[str, Any]) -> list[st
             ]
         )
         for row in shown_rows:
-            path = str(row.get("path") or "").replace("|", "\\|")
-            status = str(row.get("status") or "modified")
+            path = (
+                str(row.get("path") or "")
+                .replace("|", "\\|")
+                .replace("`", "")
+                .replace("\n", " ")
+                .replace("\r", " ")
+            )
+            status = str(row.get("status") or "modified").replace("|", "\\|").replace("\n", " ")
             adds = int(row.get("additions") or 0)
             dels = int(row.get("deletions") or 0)
-            notes = str(row.get("notes") or "").replace("|", "\\|").replace("\n", " ")
+            notes = (
+                str(row.get("notes") or "")
+                .replace("|", "\\|")
+                .replace("\n", " ")
+                .replace("\r", " ")
+            )
             lines.append(f"| `{path}` | {status} | `+{adds}/-{dels}` | {notes} |")
         if total_files > len(shown_rows):
             omitted = total_files - len(shown_rows)
@@ -679,19 +690,41 @@ def render_walkthrough_v2_sections(walkthrough_v2: Mapping[str, Any]) -> list[st
             for item in items:
                 if not isinstance(item, Mapping):
                     continue
-                ref = str(item.get("issue_ref") or "")
-                url = str(item.get("url") or "")
-                title = str(item.get("title") or "").replace("|", "\\|")
+                ref = str(item.get("issue_ref") or "").replace("|", "\\|").replace("\n", " ")
+                url = str(item.get("url") or "").strip()
+                title = (
+                    str(item.get("title") or "")
+                    .replace("|", "\\|")
+                    .replace("\n", " ")
+                    .replace("\r", " ")
+                )
                 st = str(item.get("status") or "unverified")
-                link = f"[{ref}]({url})" if url else ref
+                safe_url = (
+                    url
+                    if url.startswith(("https://", "http://"))
+                    and not any(ch in url for ch in (" ", ")", "(", "\n", "\r"))
+                    else ""
+                )
+                link = f"[{ref}]({safe_url})" if safe_url else ref
                 reqs = item.get("requirements")
                 ev_tokens: list[str] = []
                 if isinstance(reqs, list):
                     for req in reqs:
                         if isinstance(req, Mapping):
                             for ev in req.get("matched_evidence") or []:
-                                if str(ev) not in ev_tokens and len(ev_tokens) < 4:
-                                    ev_tokens.append(str(ev))
+                                cleaned_ev = (
+                                    str(ev)
+                                    .replace("`", "")
+                                    .replace("|", "\\|")
+                                    .replace("\n", " ")
+                                    .strip()
+                                )
+                                if (
+                                    cleaned_ev
+                                    and cleaned_ev not in ev_tokens
+                                    and len(ev_tokens) < 4
+                                ):
+                                    ev_tokens.append(cleaned_ev)
                 ev_display = ", ".join(f"`{t}`" for t in ev_tokens) if ev_tokens else "-"
                 lines.append(
                     f"| {link} | {title} | **{status_labels.get(st, st)}** | {ev_display} |"
