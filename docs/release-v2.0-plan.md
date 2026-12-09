@@ -54,6 +54,7 @@ OpenRabbit v2.0 begins the Next-Gen Platform track (`v2.0` through `v2.6`), evol
 - OP-173 adds native `AnthropicClient`, `GeminiClient`, `VLLMClient`, and `LiteLLMClient` adapters plus `LLMUsageRecord` token/latency telemetry across all model providers and `ReviewPipelineResult.usage_telemetry`.
 - OP-174 adds dual async `SQLiteStorageBackend` and `PostgresStorageBackend` persistence (`storage.repository`), `ReviewJobQueue` (`storage.queue`), and `StorageSettings` (`configs.schema`).
 - OP-175 ships OpenRabbit `v2.0.0` with package metadata (`pyproject.toml`), release notes ([docs/release-v2.0.0.md](docs/release-v2.0.0.md)), changelog entries, full test validation, and live local Ollama (`qwen2.5-coder:7b`) verification.
+- OP-176 through OP-185 ship OpenRabbit `v2.1.0` ([docs/release-v2.1.0.md](docs/release-v2.1.0.md)): 1-click GitHub App Manifest registration, RS256 JWT + Installation Access Tokens, full GitHub App webhook suite, GitHub Check Runs publisher, PR Description HTML Summary Markers, Walkthrough v2 (Mermaid sequence diagrams, effort 1-5, ticket compliance), inline committable `suggestion` + `AI Prompt` comments, inline `"fix it for me"` / thread command dispatch, and v2.1 security regressions.
 
 Every task in `v2.0` through `v2.6` must pass:
 

@@ -1,0 +1,11 @@
+OpenRabbit v2.1.0 - GitHub App, Check Runs & Next-Gen PR UX
+
+Highlights:
+- 1-click GitHub App Manifest registration (`/github-app/setup`, `/github-app/manifest`, `/github-app/callback`, `/github-app/status`) with CSRF state protection and `0o600` local credential storage.
+- RS256 GitHub App JWT signing and cached per-installation access token minting alongside legacy PAT support.
+- Expanded GitHub App webhook intake (`installation`, `installation_repositories`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread`, `check_run`, `check_suite`, `push`) with bot loop guards.
+- GitHub Check Runs publisher (`OpenRabbit - Correctness`, `OpenRabbit - Security & Quality Gate`, `OpenRabbit - Approvability`, and custom Check Run Agents) with 50-annotation batching and Preview Mode.
+- PR Description HTML Summary Markers (`<!-- OpenRabbit's pull request summary starts here -->` ... `ends here -->`) with sticky comment fallback.
+- Walkthrough v2 with Mermaid `sequenceDiagram` generation, `1-5` Review Effort scoring, collapsible file tables, and Linked Issue / Ticket Compliance checks.
+- Macroscope/CodeRabbit-style inline review comments with severity pills, `file:line` chips, verified committable `suggestion` blocks, and collapsible `AI Prompt` footers.
+- Inline review thread reply dispatch (`"fix it for me"`, `@openrabbit` / `/openrabbit` thread Q&A, learnings, and PR commands) with anti-hijack ownership checks and concurrency locks.
