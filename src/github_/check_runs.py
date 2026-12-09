@@ -31,6 +31,7 @@ from agents.critic import ConfidenceAssessment
 from agents.models import Finding, Severity
 from cli.logging import get_logger
 from github_.client import GitHubAPIError, GitHubClient
+from github_.inline_replies import safe_inline_repo_path
 from github_.models import (
     CheckAnnotationLevel,
     CheckRun,
@@ -79,14 +80,6 @@ def _truncate(text: str, limit: int) -> str:
     return text[: limit - len(suffix)] + suffix
 
 
-def _normalize_repo_path(raw_path: str) -> str | None:
-    cleaned = raw_path.strip().replace("\\", "/")
-    while cleaned.startswith("./"):
-        cleaned = cleaned[2:]
-    cleaned = cleaned.lstrip("/")
-    return cleaned or None
-
-
 def _unwrap_findings(items: Sequence[Finding | RankedFinding]) -> list[Finding]:
     return [item.finding if isinstance(item, RankedFinding) else item for item in items]
 
@@ -110,7 +103,7 @@ def _diagnostic_level(raw_severity: str) -> CheckAnnotationLevel:
 
 def finding_to_annotation(finding: Finding) -> CheckRunAnnotation | None:
     """Convert a review :class:`Finding` into a GitHub :class:`CheckRunAnnotation`."""
-    path = _normalize_repo_path(finding.file)
+    path = safe_inline_repo_path(finding.file)
     if path is None:
         return None
     line = finding.line if finding.line >= 1 else 1
@@ -133,7 +126,7 @@ def diagnostic_to_annotation(
     diagnostic: ToolDiagnostic,
 ) -> CheckRunAnnotation | None:
     """Convert a quality-gate :class:`ToolDiagnostic` into a :class:`CheckRunAnnotation`."""
-    path = _normalize_repo_path(diagnostic.file)
+    path = safe_inline_repo_path(diagnostic.file)
     if path is None:
         return None
     line = diagnostic.line if diagnostic.line >= 1 else 1
