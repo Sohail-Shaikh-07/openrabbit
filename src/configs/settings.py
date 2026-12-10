@@ -19,6 +19,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from configs.schema import (
+    ApprovabilitySettings,
     GithubSettings,
     KnowledgeSettings,
     MemorySettings,
@@ -64,6 +65,7 @@ class Settings(BaseModel):
     quality: QualitySettings = QualitySettings()
     knowledge: KnowledgeSettings = KnowledgeSettings()
     storage: StorageSettings = StorageSettings()
+    approvability: ApprovabilitySettings = ApprovabilitySettings()
     _config_dir: Path | None = PrivateAttr(default=None)
     _workspace_root: Path | None = PrivateAttr(default=None)
 

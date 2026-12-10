@@ -515,6 +515,25 @@ class KnowledgeSettings(BaseModel):
     connectors: KnowledgeConnectorsSettings = KnowledgeConnectorsSettings()
 
 
+ApprovabilityInvocation = Literal["automatic_with_file", "always", "manual", "off"]
+ApprovabilityMode = Literal["permissive", "strict"]
+ApprovabilityConclusion = Literal["neutral", "failure"]
+ApprovabilityMinSeverity = Literal["low", "medium", "high", "critical", "off"]
+
+
+class ApprovabilitySettings(BaseModel):
+    """Configuration for the OpenRabbit Approvability policy engine (OP-187)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    invocation: ApprovabilityInvocation = "automatic_with_file"
+    mode: ApprovabilityMode = "permissive"
+    preview: bool = False
+    conclusion: ApprovabilityConclusion = "neutral"
+    min_blocking_severity: ApprovabilityMinSeverity = "medium"
+    auto_rerun: bool = True
+
+
 class StorageSettings(BaseModel):
     """Dual SQLite/PostgreSQL persistence configuration."""
 
