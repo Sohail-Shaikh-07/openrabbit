@@ -10,9 +10,9 @@ The core trade-off is privacy and ownership: source code is reviewed on your lap
 | --- | --- |
 | CLI | `init`, `index`, `model-health`, `connector-health`, `review`, `describe`, `ask`, `improve`, `labels`, `changelog`, `docs`, `similar-issues`, `eval`, `start`, `stop`, `server`, `install-model`, `--quiet`, `--verbose`, `--version` |
 | Configuration | Built-in defaults, `~/.openrabbit/config.yml`, repo `.openrabbit/config.yml`, `OPENRABBIT_...` environment overrides, Windows persistent env fallback for GitHub tokens |
-| GitHub | PAT auth, repository handles, PR metadata, linked issue context, commits, changed files, hunks, binary-file handling, optional HMAC-verified webhook intake |
-| Model layer | Shared provider contract for Ollama, official OpenAI, and OpenAI-compatible chat completions endpoints |
-| Agents | Security, performance, architecture, bug, and test coverage agents |
+| GitHub | 1-click GitHub App Manifest registration, RS256 App JWT and Installation Access Tokens, PAT auth, native GitHub Check Runs (`Correctness`, `Security & Quality Gate`, `Approvability`), PR Description HTML Summary Markers, Walkthrough v2 with Mermaid sequence diagrams and ticket compliance, committable inline `suggestion` blocks with `AI Prompt` footers, inline `"fix it for me"` and `@openrabbit` thread replies, and HMAC-verified App/PAT webhook intake |
+| Model layer | Shared provider contract for Ollama, Anthropic, Google Gemini, vLLM, LiteLLM, official OpenAI, and OpenAI-compatible endpoints with per-PR token/cost caps and usage telemetry |
+| Agents | True parallel LangGraph Security, Performance, Architecture, Bug, and Test Coverage agents with Self-Reflection Critic verification, `0-5` Merge Confidence scoring, and `budget`/`balanced`/`precise`/`ultra` Detection Modes |
 | Prompting | Changed-line evidence first, token-aware PR diff compression, low-risk large-file summaries, shared source budgets for RAG, connectors, memory, linked issues, and quality gates, strict JSON contract, no speculative findings |
 | Ranking | Severity/confidence scoring, duplicate removal, changed-line grounding |
 | Quality gates | Optional local Ruff, mypy, pytest, Bandit, Semgrep, ESLint, and npm test execution with structured diagnostics and bounded timeouts |

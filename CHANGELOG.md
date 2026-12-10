@@ -4,6 +4,12 @@ All notable changes to OpenRabbit are documented in this file.
 
 ## Unreleased
 
+## v2.1.0 - 2026-12-09
+
+OpenRabbit v2.1.0 ships GitHub App Architecture, Native Check Runs, and Next-Gen PR UX: 1-click GitHub App Manifest registration, RS256 JWT signing and cached Installation Access Tokens, full GitHub App webhook intake (`installation`, `pull_request_review_comment`, `pull_request_review_thread`, `check_run`, `push`, and `pull_request` `labeled`/`edited`), GitHub Check Runs publishing with 50-annotation batching, PR Description HTML Summary Markers, Walkthrough v2 with Mermaid sequence diagrams, Review Effort `1-5`, and Ticket Compliance verification, Macroscope/CodeRabbit-style inline review comments with verified committable `suggestion` blocks and copyable `AI Prompt` footers, and inline thread reply handling for `"fix it for me"` and `@openrabbit` / `/openrabbit` thread commands.
+
+### GitHub App, Check Runs And Next-Gen PR UX
+
 - Added v2.1 GitHub App, Check Runs, and PR UX security and regression suite (`tests/api/test_v2_1_security_regressions.py`) and hardened nested HTML summary-marker escape stripping (`github_.pr_summary`), Check Run annotation path-traversal filtering (`github_.check_runs`), and Walkthrough v2 Mermaid/table/URL sanitization (`github_.walkthrough`) (`OP-184`).
 - Added inline review thread reply trigger handling (`github_.inline_replies`, `api.dispatch`, `cli.commands.start`, `cli.commands.server`), `GitHubClient.get_pull_review_comment` / `create_pull_review_comment_reply`, sanitized `"fix it for me"` and `@openrabbit` / `/openrabbit` thread command parsing, parent `openrabbit-meta` resolution, anti-hijack thread ownership guards, and structured `InlineFixRequest` dispatch (`OP-183`).
 - Upgraded inline PR review comments (`github_.inline_comments` and `github_.publisher`) with Macroscope- and CodeRabbit-style severity pills, `file:line` chips, indentation-preserving committable `suggestion` blocks, collapsible `Reply "fix it for me" / AI Prompt` agent footers, and lossless `<!-- openrabbit-meta: ... -->` tags (`OP-182`).
