@@ -4,6 +4,8 @@ All notable changes to OpenRabbit are documented in this file.
 
 ## Unreleased
 
+- Added Markdown Check Run Agents parser, scope filter, and concurrent executor (`review_controls.check_run_agents` and `review_controls.glob_paths`) supporting `.openrabbit/check-run-agents/**/*.md` and `.macroscope/check-run-agents/**/*.md` compatibility with relative-path override precedence, glob/author/label/branch filtering, per-run budget caps, required-status-check skipped reporting, and `GitHubCheckRunPublisher` integration (`OP-186`).
+
 ## v2.1.0 - 2026-12-09
 
 OpenRabbit v2.1.0 ships GitHub App Architecture, Native Check Runs, and Next-Gen PR UX: 1-click GitHub App Manifest registration, RS256 JWT signing and cached Installation Access Tokens, full GitHub App webhook intake (`installation`, `pull_request_review_comment`, `pull_request_review_thread`, `check_run`, `push`, and `pull_request` `labeled`/`edited`), GitHub Check Runs publishing with 50-annotation batching, PR Description HTML Summary Markers, Walkthrough v2 with Mermaid sequence diagrams, Review Effort `1-5`, and Ticket Compliance verification, Macroscope/CodeRabbit-style inline review comments with verified committable `suggestion` blocks and copyable `AI Prompt` footers, and inline thread reply handling for `"fix it for me"` and `@openrabbit` / `/openrabbit` thread commands.

@@ -1,0 +1,75 @@
+"""Shared repository path normalization, glob matching, and payload slicing."""
+
+from __future__ import annotations
+
+import copy
+import fnmatch
+from dataclasses import is_dataclass, replace
+from typing import Any
+
+
+def normalize_repository_path(value: str) -> str:
+    """Return a clean POSIX repository-relative path without leading/trailing slashes."""
+    return "/".join(part for part in value.replace("\\", "/").split("/") if part and part != ".")
+
+
+def repository_path_parts(value: str) -> list[str]:
+    """Split a repository-relative path into normalized POSIX path segments."""
+    normalized = normalize_repository_path(value)
+    return normalized.split("/") if normalized else []
+
+
+def matches_glob_path(path: str, pattern: str) -> bool:
+    """Match ``path`` against a repository glob ``pattern`` supporting ``**``."""
+    stripped = pattern.strip().replace("\\", "/")
+    if not stripped:
+        return False
+    if stripped.endswith("/") and not stripped.endswith("/**"):
+        stripped = stripped.rstrip("/") + "/**"
+
+    path_parts = repository_path_parts(path)
+    pattern_parts = repository_path_parts(stripped)
+    if not pattern_parts:
+        return False
+
+    stack = [(0, 0)]
+    seen: set[tuple[int, int]] = set()
+
+    while stack:
+        pattern_index, path_index = stack.pop()
+        state = (pattern_index, path_index)
+        if state in seen:
+            continue
+        seen.add(state)
+        if pattern_index == len(pattern_parts):
+            if path_index == len(path_parts):
+                return True
+            continue
+
+        part = pattern_parts[pattern_index]
+        if part == "**":
+            stack.append((pattern_index + 1, path_index))
+            if path_index < len(path_parts):
+                stack.append((pattern_index, path_index + 1))
+        elif path_index < len(path_parts) and fnmatch.fnmatchcase(path_parts[path_index], part):
+            stack.append((pattern_index + 1, path_index + 1))
+    return False
+
+
+def matches_any_glob_path(path: str, patterns: tuple[str, ...] | list[str]) -> bool:
+    """Return ``True`` when ``path`` matches at least one glob in ``patterns``."""
+    return any(matches_glob_path(path, pattern) for pattern in patterns)
+
+
+def payload_file_path(file_: Any) -> str:
+    """Extract the repository path from a ``ParsedFile`` or ``PullRequestFile``."""
+    return str(getattr(file_, "path", "") or getattr(getattr(file_, "file", None), "filename", ""))
+
+
+def payload_with_files(pr_payload: Any, files: list[Any]) -> Any:
+    """Return a shallow copy of ``pr_payload`` with ``files`` replaced."""
+    if is_dataclass(pr_payload):
+        return replace(pr_payload, files=files)  # type: ignore[type-var]
+    filtered = copy.copy(pr_payload)
+    filtered.files = files
+    return filtered
