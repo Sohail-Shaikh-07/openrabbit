@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import fnmatch
 import logging
-from dataclasses import dataclass, field, is_dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 from configs.schema import AstInstruction, PathInstruction, ReviewSettings
@@ -15,6 +14,18 @@ from review_controls.ast import (
     AstParseError,
     language_for_path,
     match_ast_instructions,
+)
+from review_controls.glob_paths import (
+    matches_glob_path as _matches_ast_path,
+)
+from review_controls.glob_paths import (
+    payload_file_path as _file_path,
+)
+from review_controls.glob_paths import (
+    payload_with_files as _payload_with_files,
+)
+from review_controls.glob_paths import (
+    repository_path_parts as _repository_path_parts,
 )
 
 logger = logging.getLogger(__name__)
@@ -359,42 +370,6 @@ def _matches(path: str, pattern: str) -> bool:
     return fnmatch.fnmatch(path, pattern) or fnmatch.fnmatch(path, pattern.rstrip("/") + "/**")
 
 
-def _matches_ast_path(path: str, pattern: str) -> bool:
-    path_parts = _repository_path_parts(path)
-    pattern_parts = _repository_path_parts(pattern)
-    stack = [(0, 0)]
-    seen: set[tuple[int, int]] = set()
-
-    while stack:
-        pattern_index, path_index = stack.pop()
-        state = (pattern_index, path_index)
-        if state in seen:
-            continue
-        seen.add(state)
-        if pattern_index == len(pattern_parts):
-            if path_index == len(path_parts):
-                return True
-            continue
-
-        part = pattern_parts[pattern_index]
-        if part == "**":
-            stack.append((pattern_index + 1, path_index))
-            if path_index < len(path_parts):
-                stack.append((pattern_index, path_index + 1))
-        elif path_index < len(path_parts) and fnmatch.fnmatchcase(path_parts[path_index], part):
-            stack.append((pattern_index + 1, path_index + 1))
-    return False
-
-
-def _repository_path_parts(value: str) -> list[str]:
-    normalized = _normalize_repository_path(value)
-    return normalized.split("/") if normalized else []
-
-
-def _normalize_repository_path(value: str) -> str:
-    return "/".join(part for part in value.replace("\\", "/").split("/") if part)
-
-
 def _is_generated_path(path: str) -> bool:
     parts = [part.lower() for part in _repository_path_parts(path)]
     if not parts:
@@ -423,18 +398,6 @@ def _int_attr(file_: Any, name: str) -> int:
         return int(value or 0)
     except (TypeError, ValueError):
         return 0
-
-
-def _file_path(file_: Any) -> str:
-    return str(getattr(file_, "path", "") or getattr(getattr(file_, "file", None), "filename", ""))
-
-
-def _payload_with_files(pr_payload: Any, files: list[Any]) -> Any:
-    if is_dataclass(pr_payload):
-        return replace(pr_payload, files=files)  # type: ignore[type-var]
-    filtered = copy.copy(pr_payload)
-    filtered.files = files
-    return filtered
 
 
 def _attach_control_metadata(
