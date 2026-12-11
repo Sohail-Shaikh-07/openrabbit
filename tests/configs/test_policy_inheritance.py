@@ -160,6 +160,8 @@ def test_parse_ignore_file_and_review_controls_integration() -> None:
         + "\n"
         + r"foo\?bar\[1\].py"
         + "\n"
+        + r"trailing\ "
+        + "\n"
     )
     ignore_set = parse_ignore_file(ignore_text)
     assert ignore_set.is_ignored("vendor/lib/foo.py") is True
@@ -175,6 +177,8 @@ def test_parse_ignore_file_and_review_controls_integration() -> None:
     assert ignore_set.is_ignored("dir/*") is True
     assert ignore_set.is_ignored("foo?bar[1].py") is True
     assert ignore_set.is_ignored("fooXbar1.py") is False
+    assert ignore_set.is_ignored("trailing ") is True
+    assert ignore_set.is_ignored("trailing") is False
     assert ignore_set.is_ignored("src/service.py") is False
 
     review_settings = ReviewSettings(ignore_patterns=ignore_set.raw_lines)
@@ -650,3 +654,36 @@ def test_invalid_inherited_policy_config_raises_policy_inheritance_error_and_pre
     )
     assert result.filtered_payload.files == []
     assert result.skipped_paths[0].reason == "ignore_file"
+
+
+@pytest.mark.asyncio
+async def test_policy_path_rejects_traversal_outside_workspace_and_broken_correctness_blocks_apply(
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    outside = tmp_path / "outside-policy"
+    (outside / ".openrabbit").mkdir(parents=True)
+
+    traversal_settings = Settings.model_validate(
+        {"repository": {"target": "acme/svc", "policy_path": "../outside-policy"}}
+    )
+    with pytest.raises(PolicyInheritanceError, match="relative path inside the workspace"):
+        await resolve_repository_policy_inheritance(traversal_settings, workspace_root=ws)
+
+    tilde_settings = Settings.model_validate(
+        {"repository": {"target": "acme/svc", "policy_path": "~/outside-policy"}}
+    )
+    with pytest.raises(PolicyInheritanceError, match="home-directory expansion"):
+        await resolve_repository_policy_inheritance(tilde_settings, workspace_root=ws)
+
+    # Broken correctness markdown must fail closed in apply_to_settings()
+    (ws / ".openrabbit" / "correctness").mkdir(parents=True)
+    (ws / ".openrabbit" / "correctness" / "broken.md").write_text(
+        "---\nenabled: not-a-bool\n---\nBad rule.\n",
+        encoding="utf-8",
+    )
+    broken_cascade = resolve_policy_cascade(load_local_policy_bundle(ws, origin="local"))
+    assert broken_cascade.correctness_errors
+    with pytest.raises(PolicyInheritanceError, match="Cannot apply policy correctness rules"):
+        broken_cascade.apply_to_settings(Settings())

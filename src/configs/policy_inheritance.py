@@ -64,6 +64,7 @@ ALLOWED_POLICY_CONFIG_SECTIONS = frozenset({"review", "approvability"})
 MAX_POLICY_FILE_BYTES = 131_072
 MAX_POLICY_BUNDLE_FILES = 128
 MAX_POLICY_DIRECTORY_DEPTH = 6
+MAX_POLICY_DIRECTORY_LISTINGS = 64
 
 OPENRABBIT_DIR = ".openrabbit"
 MACROSCOPE_DIR = ".macroscope"
@@ -772,9 +773,22 @@ async def _walk_remote_markdown_tree(
     for namespace, base_dir in roots:
         queue: list[tuple[str, int]] = [(base_dir, 1)]
         discovered: list[tuple[str, RepositoryDirectoryEntry]] = []
+        listings_used = 0
 
         while queue:
             current_dir, depth = queue.pop(0)
+            if listings_used >= MAX_POLICY_DIRECTORY_LISTINGS:
+                rel_dir = (
+                    normalize_repository_path(current_dir[len(base_dir) :].lstrip("/")) or base_dir
+                )
+                if rel_dir not in claimed:
+                    claimed.add(rel_dir)
+                    errors[rel_dir] = (
+                        f"{source_label}:{current_dir}",
+                        "max_policy_directory_listings_reached",
+                    )
+                break
+            listings_used += 1
             try:
                 dir_entries = await client.list_directory_contents(
                     owner,
@@ -1284,6 +1298,15 @@ class ResolvedPolicyCascade:
             raise PolicyInheritanceError(
                 f"Cannot apply policy config with error in '{self.config_error[0]}': {self.config_error[1]}"
             )
+        if self.ignore_error is not None:
+            raise PolicyInheritanceError(
+                f"Cannot apply policy ignore with error in '{self.ignore_error[0]}': {self.ignore_error[1]}"
+            )
+        if self.correctness_errors:
+            first_path, first_reason = self.correctness_errors[0]
+            raise PolicyInheritanceError(
+                f"Cannot apply policy correctness rules with error in '{first_path}': {first_reason}"
+            )
         explicit_local = (
             dict(local_config_raw)
             if local_config_raw is not None
@@ -1570,6 +1593,7 @@ async def resolve_repository_policy_inheritance(
     repo_full_name: str | None = None,
     default_branch: str = "main",
     workspace_root: Path | None = None,
+    allowed_policy_root: Path | None = None,
     github_client: PolicyGitHubClientProtocol | None = None,
     cache: AsyncPolicyBundleCache | None = None,
     workspace_default_policy_repo: str | None = None,
@@ -1619,12 +1643,26 @@ async def resolve_repository_policy_inheritance(
     )
 
     if effective_policy_path is not None:
-        raw_policy_path = Path(effective_policy_path).expanduser()
-        resolved_policy_dir = (
-            raw_policy_path.resolve()
-            if raw_policy_path.is_absolute()
-            else (local_root / raw_policy_path).resolve()
+        if effective_policy_path.startswith("~"):
+            raise PolicyInheritanceError(
+                "repository.policy_path cannot use '~' home-directory expansion"
+            )
+        raw_policy_path = Path(effective_policy_path)
+        boundary_root = (allowed_policy_root or local_root).resolve()
+        if allowed_policy_root is None and (
+            raw_policy_path.is_absolute() or ".." in raw_policy_path.parts
+        ):
+            raise PolicyInheritanceError(
+                "repository.policy_path must be a relative path inside the workspace"
+            )
+        candidate_dir = (
+            raw_policy_path if raw_policy_path.is_absolute() else (local_root / raw_policy_path)
         )
+        resolved_policy_dir = candidate_dir.resolve()
+        if not resolved_policy_dir.is_relative_to(boundary_root):
+            raise PolicyInheritanceError(
+                "repository.policy_path resolves outside the allowed workspace boundary"
+            )
         policy_bundle = load_local_policy_bundle(
             resolved_policy_dir,
             origin="policy",

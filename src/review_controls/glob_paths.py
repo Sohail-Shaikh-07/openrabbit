@@ -152,6 +152,10 @@ def _unescape_ignore_segments(expr: str) -> list[str] | None:
                 current.append("[[]")
             elif nxt == "]":
                 current.append("[]]")
+            elif nxt == " ":
+                current.append("[ ]")
+            elif nxt == "\t":
+                current.append("[\t]")
             elif nxt in ("/", "\\"):
                 # Normalized POSIX repository path segments never contain literal `/` or `\`.
                 return None
