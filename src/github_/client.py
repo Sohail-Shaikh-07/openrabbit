@@ -41,6 +41,7 @@ from github_.models import (
     PullRequestFile,
     PullRequestReview,
     PullRequestReviewComment,
+    PullRequestReviewThread,
     PullRequestState,
     PullRequestSummary,
     Repository,
@@ -48,6 +49,7 @@ from github_.models import (
     Review,
     ReviewComment,
     ReviewEvent,
+    ReviewThreadCommentSummary,
 )
 
 if TYPE_CHECKING:
@@ -482,6 +484,146 @@ class GitHubClient:
             json={"body": body},
         )
         return PullRequestReviewComment.model_validate(data)
+
+    async def list_pull_review_threads(
+        self,
+        owner: str,
+        repo: str,
+        number: int,
+        *,
+        per_page: int = 100,
+        max_pages: int = 20,
+    ) -> list[PullRequestReviewThread]:
+        """Query GitHub GraphQL for PR review threads and their ``isResolved`` state."""
+        query = """
+        query($owner: String!, $repo: String!, $number: Int!, $perPage: Int!, $cursor: String) {
+          repository(owner: $owner, name: $repo) {
+            pullRequest(number: $number) {
+              reviewThreads(first: $perPage, after: $cursor) {
+                pageInfo {
+                  hasNextPage
+                  endCursor
+                }
+                nodes {
+                  id
+                  isResolved
+                  isOutdated
+                  path
+                  line
+                  comments(first: 20) {
+                    nodes {
+                      databaseId
+                      body
+                      author {
+                        login
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        """
+        base = str(self._client.base_url).rstrip("/")
+        graphql_path = f"{base[:-7]}/api/graphql" if base.endswith("/api/v3") else "/graphql"
+        page_size = max(1, min(100, per_page))
+        cursor: str | None = None
+        threads: list[PullRequestReviewThread] = []
+
+        for _ in range(max(1, max_pages)):
+            payload = {
+                "query": query,
+                "variables": {
+                    "owner": owner,
+                    "repo": repo,
+                    "number": number,
+                    "perPage": page_size,
+                    "cursor": cursor,
+                },
+            }
+            raw = await self._request("POST", graphql_path, json=payload)
+            if not isinstance(raw, dict):
+                raise GitHubAPIError(422, "expected GraphQL JSON object")
+            errors = raw.get("errors")
+            if isinstance(errors, list) and errors:
+                first_msg = (
+                    str(errors[0].get("message", "GraphQL error"))
+                    if isinstance(errors[0], dict)
+                    else "GraphQL error"
+                )
+                raise GitHubAPIError(422, first_msg[:300])
+            repo_data = (
+                (raw.get("data") or {}).get("repository")
+                if isinstance(raw.get("data"), dict)
+                else None
+            )
+            pr_data = repo_data.get("pullRequest") if isinstance(repo_data, dict) else None
+            thread_conn = pr_data.get("reviewThreads") if isinstance(pr_data, dict) else None
+            if not isinstance(thread_conn, dict):
+                raise GitHubAPIError(404, "pull request reviewThreads unavailable")
+
+            nodes = thread_conn.get("nodes") or []
+            if isinstance(nodes, list):
+                for node in nodes:
+                    if not isinstance(node, dict) or not node.get("id"):
+                        continue
+                    comment_nodes = (
+                        (node.get("comments") or {}).get("nodes")
+                        if isinstance(node.get("comments"), dict)
+                        else []
+                    )
+                    summaries: list[ReviewThreadCommentSummary] = []
+                    if isinstance(comment_nodes, list):
+                        for cnode in comment_nodes:
+                            if not isinstance(cnode, dict):
+                                continue
+                            db_id = cnode.get("databaseId")
+                            if not isinstance(db_id, int) or isinstance(db_id, bool) or db_id <= 0:
+                                continue
+                            author_obj = cnode.get("author")
+                            login = (
+                                str(author_obj.get("login") or "")
+                                if isinstance(author_obj, dict)
+                                else ""
+                            )
+                            summaries.append(
+                                ReviewThreadCommentSummary(
+                                    id=db_id,
+                                    author_login=login,
+                                    body=str(cnode.get("body") or ""),
+                                )
+                            )
+                    raw_line = node.get("line")
+                    threads.append(
+                        PullRequestReviewThread(
+                            node_id=str(node["id"]),
+                            is_resolved=bool(node.get("isResolved", False)),
+                            is_outdated=bool(node.get("isOutdated", False)),
+                            path=str(node["path"]) if isinstance(node.get("path"), str) else None,
+                            line=(
+                                raw_line
+                                if isinstance(raw_line, int)
+                                and not isinstance(raw_line, bool)
+                                and raw_line > 0
+                                else None
+                            ),
+                            comments=summaries,
+                        )
+                    )
+
+            page_info = thread_conn.get("pageInfo")
+            if isinstance(page_info, dict) and page_info.get("hasNextPage") is True:
+                end_cursor = page_info.get("endCursor")
+                if not isinstance(end_cursor, str) or not end_cursor:
+                    raise GitHubAPIError(422, "GraphQL reviewThreads pagination cursor missing")
+                cursor = end_cursor
+            else:
+                break
+        else:
+            raise GitHubAPIError(422, "pull request reviewThreads exceeded pagination limit")
+
+        return threads
 
     async def list_issue_comments(
         self,

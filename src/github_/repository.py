@@ -21,6 +21,7 @@ from github_.models import (
     PullRequestFile,
     PullRequestReview,
     PullRequestReviewComment,
+    PullRequestReviewThread,
     PullRequestState,
     PullRequestSummary,
     Repository,
@@ -146,6 +147,9 @@ class RepositoryHandle:
             comment_id,
             body=body,
         )
+
+    async def list_pull_review_threads(self, number: int) -> list[PullRequestReviewThread]:
+        return await self.client.list_pull_review_threads(self.owner, self.repo, number)
 
     async def list_issue_comments(self, number: int) -> list[IssueComment]:
         return await self.client.list_issue_comments(self.owner, self.repo, number)

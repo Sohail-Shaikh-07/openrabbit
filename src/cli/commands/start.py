@@ -41,6 +41,12 @@ from github_ import (
     parse_openrabbit_command,
 )
 from memory.store import SQLitePullRequestMemory
+from review_controls.approvability_runner import (
+    APPROVABILITY_STATE_FILENAME,
+    ApprovabilityCoordinator,
+    FileApprovabilityStateStore,
+    ReviewThreadEventLike,
+)
 
 _log = get_logger(__name__)
 
@@ -400,6 +406,39 @@ def build_workspace_inline_reply_handler(
         ask_runner=ask_runner,
         describe_runner=describe_runner,
     )
+
+
+def build_workspace_approvability_coordinator(
+    settings: Settings,
+    *,
+    workspace: Path,
+) -> ApprovabilityCoordinator:
+    """Build an :class:`ApprovabilityCoordinator` backed by workspace state."""
+    state_path = workspace / STATE_SUBDIR / APPROVABILITY_STATE_FILENAME
+    return ApprovabilityCoordinator(
+        workspace_root=workspace,
+        settings=settings.approvability,
+        state_store=FileApprovabilityStateStore(state_path),
+    )
+
+
+def build_workspace_approvability_thread_handler(
+    settings: Settings,
+    *,
+    handle: RepositoryHandle,
+    workspace: Path,
+    coordinator: ApprovabilityCoordinator | None = None,
+) -> Callable[[ReviewThreadEventLike], Awaitable[None]]:
+    """Build a ``pull_request_review_thread`` webhook handler for Approvability auto-rerun."""
+    runner = coordinator or build_workspace_approvability_coordinator(
+        settings,
+        workspace=workspace,
+    )
+
+    async def _on_thread_event(event: ReviewThreadEventLike) -> None:
+        await runner.handle_review_thread_event(event, handle=handle)
+
+    return _on_thread_event
 
 
 def _cooldown_remaining(

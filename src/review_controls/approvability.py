@@ -730,6 +730,7 @@ class ApprovabilityPolicyEngine:
         quality_results: Sequence[ToolRunResult] = (),
         check_run_suite: CheckRunAgentSuiteResult | None = None,
         ci_checks_passed: bool | None = None,
+        external_blockers: Sequence[str] = (),
         manual_trigger: bool = False,
     ) -> ApprovabilityDecision:
         """Evaluate Approvability from a workspace discovery result, failing closed on parse errors."""
@@ -754,6 +755,7 @@ class ApprovabilityPolicyEngine:
                 quality_results=quality_results,
                 check_run_suite=check_run_suite,
                 ci_checks_passed=ci_checks_passed,
+                external_blockers=external_blockers,
             )
 
         if discovery.error is not None:
@@ -806,6 +808,7 @@ class ApprovabilityPolicyEngine:
             quality_results=quality_results,
             check_run_suite=check_run_suite,
             ci_checks_passed=ci_checks_passed,
+            external_blockers=external_blockers,
         )
 
     async def evaluate(
@@ -819,6 +822,7 @@ class ApprovabilityPolicyEngine:
         quality_results: Sequence[ToolRunResult] = (),
         check_run_suite: CheckRunAgentSuiteResult | None = None,
         ci_checks_passed: bool | None = None,
+        external_blockers: Sequence[str] = (),
     ) -> ApprovabilityDecision:
         """Evaluate ``pr_payload`` against ``policy`` and return an :class:`ApprovabilityDecision`."""
         threads_open = max(0, unresolved_threads)
@@ -928,7 +932,7 @@ class ApprovabilityPolicyEngine:
                 unresolved_threads=threads_open,
             )
 
-        non_thread_blockers: list[str] = []
+        non_thread_blockers: list[str] = [b.strip() for b in external_blockers if b.strip()]
         thread_or_comment_blockers: list[str] = []
         positive_notes: list[str] = []
 
