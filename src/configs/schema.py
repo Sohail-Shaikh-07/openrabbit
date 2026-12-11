@@ -8,6 +8,7 @@ variables prefixed with ``OPENRABBIT_`` override individual fields using a
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -197,6 +198,38 @@ _RESERVED_POLICY_VAR_KEYS = frozenset(
 )
 
 
+def parse_owner_repo(value: str, *, field_name: str = "repository") -> tuple[str, str]:
+    """Validate and split an ``owner/repo`` handle without control characters."""
+    stripped = value.strip()
+    if any(ch in stripped for ch in ("\r", "\n", "\x00")):
+        raise ValueError(f"{field_name} cannot contain control characters")
+    if stripped.count("/") != 1 or not all(part.strip() for part in stripped.split("/")):
+        raise ValueError(f"{field_name} must be in 'owner/repo' form")
+    owner, repo = (part.strip() for part in stripped.split("/"))
+    return (owner, repo)
+
+
+def validate_policy_vars_map(
+    values: Mapping[str, str],
+    *,
+    field_name: str = "repository.policy_vars",
+) -> dict[str, str]:
+    """Validate custom policy template variables against reserved keys and control chars."""
+    cleaned: dict[str, str] = {}
+    for raw_key, raw_val in values.items():
+        key = str(raw_key).strip()
+        if not _POLICY_VAR_KEY_RE.fullmatch(key):
+            raise ValueError(f"{field_name} key {raw_key!r} must be an ASCII identifier")
+        if key.lower() in _RESERVED_POLICY_VAR_KEYS:
+            raise ValueError(f"{field_name} key {key!r} conflicts with a built-in policy variable")
+        if not isinstance(raw_val, str):
+            raise ValueError(f"{field_name}[{key!r}] must be a string")
+        if any(ch in raw_val for ch in ("\r", "\n", "\x00")):
+            raise ValueError(f"{field_name}[{key!r}] cannot contain newline or NUL characters")
+        cleaned[key] = raw_val
+    return cleaned
+
+
 class RepositorySettings(BaseModel):
     """Target repository and central Policy Repo inheritance configuration."""
 
@@ -213,9 +246,8 @@ class RepositorySettings(BaseModel):
     def _validate_owner_repo(cls, value: str | None) -> str | None:
         if value is None:
             return value
-        if value.count("/") != 1 or not all(part.strip() for part in value.split("/")):
-            raise ValueError("repository.target must be in 'owner/repo' form")
-        return value
+        owner, repo = parse_owner_repo(value, field_name="repository.target")
+        return f"{owner}/{repo}"
 
     @field_validator("policy_repo")
     @classmethod
@@ -225,11 +257,7 @@ class RepositorySettings(BaseModel):
         stripped = value.strip()
         if not stripped or stripped.lower() == "none":
             return None
-        if any(ch in stripped for ch in ("\r", "\n", "\x00")):
-            raise ValueError("repository.policy_repo cannot contain control characters")
-        if stripped.count("/") != 1 or not all(part.strip() for part in stripped.split("/")):
-            raise ValueError("repository.policy_repo must be in 'owner/repo' form")
-        owner, repo = (part.strip() for part in stripped.split("/"))
+        owner, repo = parse_owner_repo(stripped, field_name="repository.policy_repo")
         return f"{owner}/{repo}"
 
     @field_validator("policy_ref", "policy_path")
@@ -247,25 +275,7 @@ class RepositorySettings(BaseModel):
     @field_validator("policy_vars")
     @classmethod
     def _validate_policy_vars(cls, values: dict[str, str]) -> dict[str, str]:
-        cleaned: dict[str, str] = {}
-        for raw_key, raw_val in values.items():
-            key = str(raw_key).strip()
-            if not _POLICY_VAR_KEY_RE.fullmatch(key):
-                raise ValueError(
-                    f"repository.policy_vars key {raw_key!r} must be an ASCII identifier"
-                )
-            if key.lower() in _RESERVED_POLICY_VAR_KEYS:
-                raise ValueError(
-                    f"repository.policy_vars key {key!r} conflicts with a built-in policy variable"
-                )
-            if not isinstance(raw_val, str):
-                raise ValueError(f"repository.policy_vars[{key!r}] must be a string")
-            if any(ch in raw_val for ch in ("\r", "\n", "\x00")):
-                raise ValueError(
-                    f"repository.policy_vars[{key!r}] cannot contain newline or NUL characters"
-                )
-            cleaned[key] = raw_val
-        return cleaned
+        return validate_policy_vars_map(values, field_name="repository.policy_vars")
 
     @model_validator(mode="after")
     def _validate_exclusive_policy_source(self) -> Self:

@@ -149,6 +149,8 @@ def test_parse_ignore_file_and_review_controls_integration() -> None:
     ignore_set = parse_ignore_file(ignore_text)
     assert ignore_set.is_ignored("vendor/lib/foo.py") is True
     assert ignore_set.is_ignored("sub/vendor/bar.py") is True
+    assert ignore_set.is_ignored("vendor") is False
+    assert ignore_set.is_ignored("sub/vendor") is False
     assert ignore_set.is_ignored("tests/ui.snap") is True
     assert ignore_set.is_ignored("src/critical.snap") is False
     assert ignore_set.is_ignored("docs/internal/roadmap.md") is True
@@ -586,3 +588,42 @@ async def test_github_client_list_directory_contents_and_symlink_fail_closed() -
         "acme/policy@main:.openrabbit/approvability.md",
         "unsupported_git_entry_type:symlink",
     )
+
+
+def test_invalid_inherited_policy_config_raises_policy_inheritance_error_and_preserves_ignore_order(
+    tmp_path: Path,
+) -> None:
+    bad_policy = tmp_path / "bad-policy"
+    (bad_policy / ".openrabbit").mkdir(parents=True)
+    (bad_policy / ".openrabbit" / "config.yml").write_text(
+        "review:\n  detection_mode: not-a-valid-mode\n",
+        encoding="utf-8",
+    )
+    local_dir = tmp_path / "local"
+    local_dir.mkdir()
+    with pytest.raises(PolicyInheritanceError, match="Invalid inherited policy config"):
+        resolve_policy_cascade(
+            load_local_policy_bundle(local_dir, origin="local"),
+            load_local_policy_bundle(bad_policy, origin="policy"),
+            template_context=PolicyTemplateContext.from_repo_full_name("acme/app"),
+        )
+
+    ordered_policy = tmp_path / "ordered-policy"
+    (ordered_policy / ".openrabbit").mkdir(parents=True)
+    (ordered_policy / ".openrabbit" / "ignore").write_text(
+        "*.py\n!important.py\n*.py\n",
+        encoding="utf-8",
+    )
+    cascade = resolve_policy_cascade(
+        load_local_policy_bundle(local_dir, origin="local"),
+        load_local_policy_bundle(ordered_policy, origin="policy"),
+        template_context=PolicyTemplateContext.from_repo_full_name("acme/app"),
+    )
+    applied = cascade.apply_to_settings(Settings())
+    assert applied.review.ignore_patterns == ["*.py", "!important.py", "*.py"]
+    result = apply_review_controls(
+        _StubPRPayload("sha1", [_StubDiffFile("important.py")]),
+        applied.review,
+    )
+    assert result.filtered_payload.files == []
+    assert result.skipped_paths[0].reason == "ignore_file"

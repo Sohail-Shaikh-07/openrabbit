@@ -31,18 +31,17 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import yaml
+from pydantic import ValidationError
 
 from configs.schema import (
-    _POLICY_VAR_KEY_RE,
-    _RESERVED_POLICY_VAR_KEYS,
     PathInstruction,
+    parse_owner_repo,
+    validate_policy_vars_map,
 )
 from configs.settings import (
     Settings,
-    _deep_merge,
-    _reject_inline_connector_secrets,
-    _reject_inline_model_secrets,
-    _reject_inline_webhook_secrets,
+    deep_merge_config,
+    validate_no_inline_secrets,
 )
 from github_.client import GitHubAPIError, GitHubAuthError
 from github_.models import Repository, RepositoryDirectoryEntry
@@ -132,30 +131,18 @@ class PolicyTemplateContext:
     extra_vars: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        owner = self.owner.strip()
-        repo_name = self.repo_name.strip()
+        owner, repo_name = parse_owner_repo(
+            f"{self.owner.strip()}/{self.repo_name.strip()}",
+            field_name="policy template repository",
+        )
         default_branch = self.default_branch.strip()
-        if not owner or "/" in owner or any(ch in owner for ch in ("\r", "\n", "\x00")):
-            raise ValueError(f"Invalid policy template owner: {self.owner!r}")
-        if not repo_name or "/" in repo_name or any(ch in repo_name for ch in ("\r", "\n", "\x00")):
-            raise ValueError(f"Invalid policy template repo_name: {self.repo_name!r}")
         if not default_branch or any(ch in default_branch for ch in ("\r", "\n", "\x00")):
             raise ValueError(f"Invalid policy template default_branch: {self.default_branch!r}")
 
-        validated_extra: dict[str, str] = {}
-        for raw_key, raw_val in dict(self.extra_vars).items():
-            key = str(raw_key).strip()
-            if not _POLICY_VAR_KEY_RE.fullmatch(key):
-                raise ValueError(f"Invalid policy template variable name: {raw_key!r}")
-            if key.lower() in _RESERVED_POLICY_VAR_KEYS:
-                raise ValueError(
-                    f"Policy template variable {key!r} conflicts with a built-in variable"
-                )
-            if not isinstance(raw_val, str) or any(ch in raw_val for ch in ("\r", "\n", "\x00")):
-                raise ValueError(
-                    f"Policy template variable {key!r} must be a single-line string without NULs"
-                )
-            validated_extra[key] = raw_val
+        validated_extra = validate_policy_vars_map(
+            dict(self.extra_vars),
+            field_name="policy template extra_vars",
+        )
 
         object.__setattr__(self, "owner", owner)
         object.__setattr__(self, "repo_name", repo_name)
@@ -174,11 +161,10 @@ class PolicyTemplateContext:
         default_branch: str = "main",
         extra_vars: Mapping[str, str] | None = None,
     ) -> PolicyTemplateContext:
-        if full_name.count("/") != 1 or not all(part.strip() for part in full_name.split("/")):
-            raise ValueError(
-                f"Expected 'owner/repo' for policy template context, got {full_name!r}"
-            )
-        owner, repo_name = (part.strip() for part in full_name.split("/"))
+        owner, repo_name = parse_owner_repo(
+            full_name,
+            field_name="policy template full_name",
+        )
         return cls(
             owner=owner,
             repo_name=repo_name,
@@ -872,12 +858,10 @@ async def load_github_policy_bundle(
     include_macroscope_compat: bool = True,
 ) -> PolicyBundle:
     """Load ``.openrabbit/`` and ``.macroscope/`` files from a remote GitHub Policy Repo."""
-    cleaned_repo = policy_repo.strip()
-    if cleaned_repo.count("/") != 1 or not all(part.strip() for part in cleaned_repo.split("/")):
-        raise PolicyInheritanceError(
-            f"Policy repository must be in 'owner/repo' form, got {policy_repo!r}"
-        )
-    owner, repo = (part.strip() for part in cleaned_repo.split("/"))
+    try:
+        owner, repo = parse_owner_repo(policy_repo, field_name="policy_repo")
+    except ValueError as exc:
+        raise PolicyInheritanceError(str(exc)) from exc
 
     effective_ref = ref.strip() if ref and ref.strip() else ""
     try:
@@ -1113,6 +1097,12 @@ class _CachedPolicyEntry:
     expires_at: float
 
 
+@dataclass
+class _InflightPolicyLock:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    waiters: int = 0
+
+
 class AsyncPolicyBundleCache:
     """Bounded LRU + TTL cache with stampede protection for remote Policy Repos."""
 
@@ -1131,7 +1121,7 @@ class AsyncPolicyBundleCache:
         self._max_entries = max_entries
         self._clock = clock
         self._entries: OrderedDict[tuple[str, str, bool], _CachedPolicyEntry] = OrderedDict()
-        self._inflight_locks: dict[tuple[str, str, bool], asyncio.Lock] = {}
+        self._inflight_locks: dict[tuple[str, str, bool], _InflightPolicyLock] = {}
 
     async def get_or_load(
         self,
@@ -1152,13 +1142,14 @@ class AsyncPolicyBundleCache:
             self._entries.move_to_end(key)
             return cached.bundle
 
-        lock = self._inflight_locks.get(key)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._inflight_locks[key] = lock
+        entry_lock = self._inflight_locks.get(key)
+        if entry_lock is None:
+            entry_lock = _InflightPolicyLock()
+            self._inflight_locks[key] = entry_lock
+        entry_lock.waiters += 1
 
         try:
-            async with lock:
+            async with entry_lock.lock:
                 now = self._clock()
                 cached = self._entries.get(key)
                 if cached is not None and cached.expires_at > now:
@@ -1181,7 +1172,8 @@ class AsyncPolicyBundleCache:
                         self._entries.popitem(last=False)
                 return bundle
         finally:
-            if not lock.locked():
+            entry_lock.waiters -= 1
+            if entry_lock.waiters == 0 and self._inflight_locks.get(key) is entry_lock:
                 self._inflight_locks.pop(key, None)
 
     def invalidate(self, policy_repo: str | None = None) -> None:
@@ -1212,11 +1204,17 @@ def _extract_safe_policy_config(
         )
 
     interpolated, template_warnings = interpolate_yaml_structure(loaded, template_context)
-    assert isinstance(interpolated, dict)
+    if not isinstance(interpolated, dict):
+        raise PolicyInheritanceError(
+            f"Inherited policy config '{config_file.source_path}' must remain a YAML mapping."
+        )
 
-    _reject_inline_model_secrets(interpolated)
-    _reject_inline_connector_secrets(interpolated)
-    _reject_inline_webhook_secrets(interpolated)
+    try:
+        validate_no_inline_secrets(interpolated)
+    except ValueError as exc:
+        raise PolicyInheritanceError(
+            f"Disallowed inline secret in '{config_file.source_path}': {exc}"
+        ) from exc
 
     warnings = list(template_warnings)
     safe_sections: dict[str, Any] = {}
@@ -1235,7 +1233,12 @@ def _extract_safe_policy_config(
             )
 
     # Validate that the inherited sections conform to Settings schema on their own.
-    Settings.model_validate(safe_sections)
+    try:
+        Settings.model_validate(safe_sections)
+    except (ValidationError, ValueError) as exc:
+        raise PolicyInheritanceError(
+            f"Invalid inherited policy config '{config_file.source_path}': {exc}"
+        ) from exc
     return (safe_sections, tuple(dict.fromkeys(warnings)))
 
 
@@ -1282,7 +1285,7 @@ class ResolvedPolicyCascade:
             if local_config_raw is not None
             else local_settings.model_dump(exclude_unset=True)
         )
-        merged = _deep_merge(dict(self.inherited_config_overrides), explicit_local)
+        merged = deep_merge_config(dict(self.inherited_config_overrides), explicit_local)
 
         review_dict = dict(merged.get("review") or {})
         local_review = explicit_local.get("review")
@@ -1292,9 +1295,7 @@ class ResolvedPolicyCascade:
                 review_dict["ignore_patterns"] = self.ignore_set.raw_lines
             elif self.ignore_source == "policy":
                 inherited_patterns = list(review_dict.get("ignore_patterns") or [])
-                review_dict["ignore_patterns"] = list(
-                    dict.fromkeys([*inherited_patterns, *self.ignore_set.raw_lines])
-                )
+                review_dict["ignore_patterns"] = [*inherited_patterns, *self.ignore_set.raw_lines]
 
         existing_instructions: list[Any] = list(review_dict.get("path_instructions") or [])
         seen_keys: set[tuple[str, tuple[str, ...], str]] = set()
@@ -1410,11 +1411,10 @@ def resolve_policy_cascade(
     # 1. Policy config.yml base sections
     inherited_config: dict[str, Any] = {}
     config_error: tuple[str, str] | None = local_bundle.config_error
-    if config_error is None and policy_bundle is not None:
+    if config_error is None and policy_bundle is not None and template_context is not None:
         if policy_bundle.config_error is not None:
             config_error = policy_bundle.config_error
         elif policy_bundle.config_file is not None:
-            assert template_context is not None
             inherited_config, cfg_warnings = _extract_safe_policy_config(
                 policy_bundle.config_file,
                 template_context=template_context,
@@ -1430,11 +1430,10 @@ def resolve_policy_cascade(
     elif local_bundle.ignore_file is not None:
         ignore_source = "local"
         effective_ignore_text = local_bundle.ignore_file.content
-    elif policy_bundle is not None:
+    elif policy_bundle is not None and template_context is not None:
         if policy_bundle.ignore_error is not None:
             ignore_error = policy_bundle.ignore_error
         elif policy_bundle.ignore_file is not None:
-            assert template_context is not None
             ignore_source = "policy"
             effective_ignore_text, ig_warnings = interpolate_policy_template(
                 policy_bundle.ignore_file.content,
@@ -1455,11 +1454,10 @@ def resolve_policy_cascade(
     elif local_bundle.approvability_file is not None:
         approvability_source = "local"
         approvability_file = local_bundle.approvability_file
-    elif policy_bundle is not None:
+    elif policy_bundle is not None and template_context is not None:
         if policy_bundle.approvability_error is not None:
             approvability_error = policy_bundle.approvability_error
         elif policy_bundle.approvability_file is not None:
-            assert template_context is not None
             rendered_app, app_warnings = interpolate_markdown_with_frontmatter(
                 policy_bundle.approvability_file.content,
                 template_context,
@@ -1485,8 +1483,7 @@ def resolve_policy_cascade(
     for rel_id, entry in local_bundle.check_run_agents.items():
         merged_cra[rel_id] = entry
 
-    if policy_bundle is not None:
-        assert template_context is not None
+    if policy_bundle is not None and template_context is not None:
         for rel_id in sorted(policy_bundle.check_run_agent_errors):
             if rel_id not in local_claimed_cra:
                 cra_errors.append(policy_bundle.check_run_agent_errors[rel_id])
@@ -1517,8 +1514,7 @@ def resolve_policy_cascade(
     for rel_id, entry in local_bundle.correctness_files.items():
         merged_corr_entries[rel_id] = entry
 
-    if policy_bundle is not None:
-        assert template_context is not None
+    if policy_bundle is not None and template_context is not None:
         for rel_id in sorted(policy_bundle.correctness_errors):
             if rel_id not in local_claimed_corr:
                 corr_errors.append(policy_bundle.correctness_errors[rel_id])
@@ -1643,7 +1639,8 @@ async def resolve_repository_policy_inheritance(
             include_macroscope_compat=include_macroscope_compat,
         )
     else:
-        assert effective_policy_repo is not None
+        if effective_policy_repo is None:
+            return resolve_policy_cascade(local_bundle, None)
         if github_client is None:
             raise PolicyInheritanceError(
                 f"GitHub client is required to load Policy Repo '{effective_policy_repo}'."

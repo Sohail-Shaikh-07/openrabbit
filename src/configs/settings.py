@@ -317,6 +317,18 @@ def _coerce_scalar(value: str) -> bool | int | float | str:
     return value
 
 
+def deep_merge_config(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+    """Recursively merge ``overrides`` onto ``base`` without mutating either mapping."""
+    return _deep_merge(base, overrides)
+
+
+def validate_no_inline_secrets(config: dict[str, Any]) -> None:
+    """Reject inline model, connector, or webhook secrets inside a raw config mapping."""
+    _reject_inline_model_secrets(config)
+    _reject_inline_connector_secrets(config)
+    _reject_inline_webhook_secrets(config)
+
+
 def _deep_merge(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = dict(base)
     for key, value in overrides.items():

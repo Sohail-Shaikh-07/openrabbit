@@ -139,19 +139,19 @@ def _compile_ignore_line(raw_line: str) -> IgnorePatternRule | None:
     globs: list[str] = []
     if anchored or has_internal_slash:
         if dir_only:
-            globs.append(f"{norm}/**")
+            globs.append(f"{norm}/**/*")
         else:
             globs.append(norm)
-            globs.append(f"{norm}/**")
+            globs.append(f"{norm}/**/*")
     else:
         if dir_only:
-            globs.append(f"{norm}/**")
-            globs.append(f"**/{norm}/**")
+            globs.append(f"{norm}/**/*")
+            globs.append(f"**/{norm}/**/*")
         else:
             globs.append(norm)
             globs.append(f"**/{norm}")
-            globs.append(f"{norm}/**")
-            globs.append(f"**/{norm}/**")
+            globs.append(f"{norm}/**/*")
+            globs.append(f"**/{norm}/**/*")
 
     canonical = f"!{stripped[1:].strip()}" if negated else stripped
     return IgnorePatternRule(
