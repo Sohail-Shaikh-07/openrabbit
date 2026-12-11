@@ -492,6 +492,7 @@ class GitHubClient:
         number: int,
         *,
         per_page: int = 100,
+        max_pages: int = 20,
     ) -> list[PullRequestReviewThread]:
         """Query GitHub GraphQL for PR review threads and their ``isResolved`` state."""
         query = """
@@ -530,7 +531,7 @@ class GitHubClient:
         cursor: str | None = None
         threads: list[PullRequestReviewThread] = []
 
-        for _ in range(20):
+        for _ in range(max(1, max_pages)):
             payload = {
                 "query": query,
                 "variables": {
@@ -612,15 +613,15 @@ class GitHubClient:
                     )
 
             page_info = thread_conn.get("pageInfo")
-            if (
-                isinstance(page_info, dict)
-                and page_info.get("hasNextPage") is True
-                and isinstance(page_info.get("endCursor"), str)
-                and page_info["endCursor"]
-            ):
-                cursor = page_info["endCursor"]
+            if isinstance(page_info, dict) and page_info.get("hasNextPage") is True:
+                end_cursor = page_info.get("endCursor")
+                if not isinstance(end_cursor, str) or not end_cursor:
+                    raise GitHubAPIError(422, "GraphQL reviewThreads pagination cursor missing")
+                cursor = end_cursor
             else:
                 break
+        else:
+            raise GitHubAPIError(422, "pull request reviewThreads exceeded pagination limit")
 
         return threads
 

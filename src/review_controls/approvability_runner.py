@@ -32,7 +32,7 @@ import asyncio
 import json
 import os
 import secrets
-from collections.abc import AsyncIterator, Collection, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -405,6 +405,12 @@ async def _build_minimal_pr_payload(
     )
 
 
+FullReviewApprovabilityRunner = Callable[
+    [PullRequest, RepositoryHandle],
+    Awaitable["ApprovabilityExecutionResult"],
+]
+
+
 class ApprovabilityCoordinator:
     """Executes Approvability evaluations, Preview/Active publishing, and thread auto-reruns."""
 
@@ -418,6 +424,7 @@ class ApprovabilityCoordinator:
         state_store: ApprovabilityStateStore | None = None,
         bot_logins: Collection[str] = DEFAULT_OPENRABBIT_BOT_LOGINS,
         publish_check_runs: bool = True,
+        full_review_runner: FullReviewApprovabilityRunner | None = None,
     ) -> None:
         self._workspace_root = workspace_root
         self._settings = settings or ApprovabilitySettings()
@@ -427,6 +434,7 @@ class ApprovabilityCoordinator:
             login.strip().casefold() for login in bot_logins if login.strip()
         )
         self._publish_check_runs = publish_check_runs
+        self._full_review_runner = full_review_runner
         self._state_lock = asyncio.Lock()
         self._pr_locks: dict[str, asyncio.Lock] = {}
         self._pr_refcounts: dict[str, int] = {}
@@ -758,7 +766,13 @@ class ApprovabilityCoordinator:
             )
 
             same_sha_snapshot = (
-                snapshot if (snapshot is not None and snapshot.head_sha == pr.head.sha) else None
+                snapshot
+                if (
+                    snapshot is not None
+                    and snapshot.head_sha == pr.head.sha
+                    and snapshot.verdict != "skipped"
+                )
+                else None
             )
             fast_path_would_approve = bool(
                 same_sha_snapshot is not None
@@ -771,6 +785,14 @@ class ApprovabilityCoordinator:
                 return ApprovabilityThreadActionResult(
                     action="auto_rerun_disabled",
                     unresolved_threads=0,
+                )
+
+            if same_sha_snapshot is None and self._full_review_runner is not None:
+                execution = await self._full_review_runner(pr, handle)
+                return ApprovabilityThreadActionResult(
+                    action="evaluated",
+                    unresolved_threads=0,
+                    execution=execution,
                 )
 
             pr_payload = await _build_minimal_pr_payload(handle, pr)
@@ -796,7 +818,10 @@ class ApprovabilityCoordinator:
             preserved_blockers = (
                 list(same_sha_snapshot.sticky_non_thread_blockers)
                 if same_sha_snapshot is not None
-                else []
+                else [
+                    "No verified review snapshot exists for the current head commit; "
+                    "awaiting full review before automatic approval."
+                ]
             )
             live_ci_passed: bool | None = None
             try:

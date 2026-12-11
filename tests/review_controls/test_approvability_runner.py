@@ -146,8 +146,10 @@ async def test_graphql_list_pull_review_threads_pagination_enterprise_url_and_er
         transport=httpx.MockTransport(_ghes_handler),
     ) as client:
         threads = await client.list_pull_review_threads("o", "r", 55)
+        with pytest.raises(GitHubAPIError, match="exceeded pagination limit"):
+            await client.list_pull_review_threads("o", "r", 55, max_pages=1)
 
-    assert len(seen_urls) == 2
+    assert len(seen_urls) == 3
     assert all(url == "https://github.example.com/api/graphql" for url in seen_urls)
     assert len(threads) == 2
     assert threads[0].node_id == "PRRT_1"
@@ -437,3 +439,25 @@ async def test_thread_resolution_would_approve_fast_path_sticky_blockers_and_web
     assert sticky_res.execution is not None
     assert sticky_res.execution.decision.verdict == "needs_human_approval"
     assert any("pytest" in r for r in sticky_res.execution.decision.blocking_reasons)
+
+    # 4. Thread resolved on an unreviewed head SHA (`same_sha_snapshot is None`) fails closed
+    # instead of approving without a full review snapshot!
+    handle.get_pull_request.return_value = _pr(57, "d" * 40)
+    handle.list_pull_files.return_value = [f.file for f in _docs_payload(57, "d" * 40).files]
+    unreviewed_res = await coordinator.handle_review_thread_event(
+        ReviewThreadWebhookEvent(
+            action="resolved",
+            repository="o/r",
+            pr_number=57,
+            thread_node_id="PRRT_9",
+        ),
+        handle=handle,
+    )
+    assert unreviewed_res.action == "evaluated"
+    assert unreviewed_res.execution is not None
+    assert unreviewed_res.execution.decision.verdict == "needs_human_approval"
+    assert unreviewed_res.execution.approval_status == "not_eligible"
+    assert any(
+        "No verified review snapshot exists" in r
+        for r in unreviewed_res.execution.decision.blocking_reasons
+    )
