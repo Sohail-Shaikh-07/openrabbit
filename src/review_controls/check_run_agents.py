@@ -341,7 +341,8 @@ def parse_check_run_agent_markdown(
         frontmatter = {str(k): v for k, v in loaded.items()}
 
     instructions = body.strip()
-    if not instructions:
+    enabled = _coerce_bool(frontmatter.get("enabled"), field_name="enabled", default=True)
+    if enabled and not instructions:
         raise CheckRunAgentParseError(
             f"Check Run Agent '{normalized_rel}' has no Markdown instructions."
         )
@@ -361,7 +362,6 @@ def parse_check_run_agent_markdown(
     else:
         raise CheckRunAgentParseError("Frontmatter 'name'/'title' must be a non-empty string.")
 
-    enabled = _coerce_bool(frontmatter.get("enabled"), field_name="enabled", default=True)
     include = _coerce_string_list(frontmatter.get("include"), field_name="include")
     exclude = _coerce_string_list(frontmatter.get("exclude"), field_name="exclude")
 
@@ -582,6 +582,46 @@ def discover_check_run_agents(
     )
 
 
+def load_check_run_agent_entries(
+    entries: Sequence[tuple[str, str, Literal["openrabbit", "macroscope"], str]],
+    *,
+    pre_errors: Sequence[tuple[str, str]] = (),
+    max_agents: int = MAX_CHECK_RUN_AGENTS,
+) -> CheckRunAgentDiscoveryResult:
+    """Parse pre-cascaded ``(relative_id, source_path, namespace, content)`` entries."""
+    by_relative_id: dict[str, CheckRunAgentDefinition] = {}
+    errors: list[tuple[str, str]] = list(pre_errors)
+    for rel_id, source_path, namespace, content in entries:
+        norm_rel = normalize_repository_path(rel_id)
+        if not norm_rel or ".." in norm_rel.split("/"):
+            errors.append((source_path, "invalid_relative_path"))
+            continue
+        if norm_rel in by_relative_id:
+            continue
+        if len(by_relative_id) >= max_agents:
+            errors.append((source_path, "max_agents_limit_reached"))
+            continue
+        try:
+            parsed = parse_check_run_agent_markdown(
+                content,
+                relative_id=norm_rel,
+                source_path=source_path,
+                source_namespace=namespace,
+            )
+        except CheckRunAgentParseError as exc:
+            errors.append((source_path, str(exc)))
+            continue
+        by_relative_id[norm_rel] = parsed
+
+    disambiguated = _disambiguate_agent_titles(
+        tuple(by_relative_id[key] for key in sorted(by_relative_id))
+    )
+    return CheckRunAgentDiscoveryResult(
+        agents=disambiguated,
+        errors=tuple(errors),
+    )
+
+
 def load_check_run_agents_from_mappings(
     openrabbit_files: Mapping[str, str],
     macroscope_files: Mapping[str, str] | None = None,
@@ -589,9 +629,9 @@ def load_check_run_agents_from_mappings(
     max_agents: int = MAX_CHECK_RUN_AGENTS,
 ) -> CheckRunAgentDiscoveryResult:
     """Parse Check Run Agents from in-memory ``{relative_path: content}`` maps."""
-    by_relative_id: dict[str, CheckRunAgentDefinition] = {}
     claimed_ids: set[str] = set()
-    errors: list[tuple[str, str]] = []
+    entries: list[tuple[str, str, Literal["openrabbit", "macroscope"], str]] = []
+    pre_errors: list[tuple[str, str]] = []
 
     sources: list[tuple[Literal["openrabbit", "macroscope"], str, Mapping[str, str]]] = [
         ("openrabbit", OPENRABBIT_CHECK_RUN_AGENTS_DIR, openrabbit_files),
@@ -606,32 +646,17 @@ def load_check_run_agents_from_mappings(
             norm_rel = normalize_repository_path(raw_rel)
             source_rel = f"{prefix}/{norm_rel or raw_rel}"
             if not norm_rel or ".." in norm_rel.split("/"):
-                errors.append((source_rel, "invalid_relative_path"))
+                pre_errors.append((source_rel, "invalid_relative_path"))
                 continue
             if norm_rel in claimed_ids:
                 continue
             claimed_ids.add(norm_rel)
-            if len(by_relative_id) >= max_agents:
-                errors.append((source_rel, "max_agents_limit_reached"))
-                continue
-            try:
-                parsed = parse_check_run_agent_markdown(
-                    mapping[raw_rel],
-                    relative_id=norm_rel,
-                    source_path=source_rel,
-                    source_namespace=namespace,
-                )
-            except CheckRunAgentParseError as exc:
-                errors.append((source_rel, str(exc)))
-                continue
-            by_relative_id[norm_rel] = parsed
+            entries.append((norm_rel, source_rel, namespace, mapping[raw_rel]))
 
-    disambiguated = _disambiguate_agent_titles(
-        tuple(by_relative_id[key] for key in sorted(by_relative_id))
-    )
-    return CheckRunAgentDiscoveryResult(
-        agents=disambiguated,
-        errors=tuple(errors),
+    return load_check_run_agent_entries(
+        entries,
+        pre_errors=pre_errors,
+        max_agents=max_agents,
     )
 
 
