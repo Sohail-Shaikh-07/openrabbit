@@ -45,6 +45,7 @@ from github_.models import (
     PullRequestState,
     PullRequestSummary,
     Repository,
+    RepositoryDirectoryEntry,
     RepositoryFileContent,
     Review,
     ReviewComment,
@@ -93,6 +94,7 @@ _PR_REVIEWS = TypeAdapter(list[PullRequestReview])
 _PR_REVIEW_COMMENTS = TypeAdapter(list[PullRequestReviewComment])
 _ISSUE_COMMENTS = TypeAdapter(list[IssueComment])
 _LABELS = TypeAdapter(list[Label])
+_DIRECTORY_ENTRIES = TypeAdapter(list[RepositoryDirectoryEntry])
 _ISSUES = TypeAdapter(list[Issue])
 _CHECK_RUNS = TypeAdapter(list[CheckRun])
 
@@ -289,6 +291,31 @@ class GitHubClient:
         if len(decoded) > max_bytes:
             raise GitHubAPIError(422, "repository file exceeds AST source limit")
         return decoded.decode("utf-8", errors="replace")
+
+    async def list_directory_contents(
+        self,
+        owner: str,
+        repo: str,
+        path: str,
+        *,
+        ref: str | None = None,
+    ) -> list[RepositoryDirectoryEntry]:
+        """List direct entries inside a repository directory at an optional Git ref."""
+        cleaned = path.strip().strip("/")
+        encoded_path = quote(cleaned, safe="/")
+        endpoint = (
+            f"/repos/{owner}/{repo}/contents/{encoded_path}"
+            if encoded_path
+            else f"/repos/{owner}/{repo}/contents"
+        )
+        params = {"ref": ref} if ref else None
+        data = await self._get(endpoint, params=params)
+        if not isinstance(data, list):
+            raise GitHubAPIError(422, "repository content is not a directory")
+        try:
+            return _DIRECTORY_ENTRIES.validate_python(data)
+        except ValidationError:
+            raise GitHubAPIError(422, "repository directory content payload is invalid") from None
 
     async def list_branches(
         self,

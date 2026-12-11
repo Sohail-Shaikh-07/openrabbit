@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import copy
 import fnmatch
-from dataclasses import is_dataclass, replace
+from collections.abc import Sequence
+from dataclasses import dataclass, is_dataclass, replace
 from typing import Any
 
 
@@ -73,3 +74,104 @@ def payload_with_files(pr_payload: Any, files: list[Any]) -> Any:
     filtered = copy.copy(pr_payload)
     filtered.files = files
     return filtered
+
+
+@dataclass(frozen=True)
+class IgnorePatternRule:
+    """One parsed rule from an ``.openrabbit/ignore`` or ``.macroscope/ignore`` file."""
+
+    raw: str
+    globs: tuple[str, ...]
+    negated: bool = False
+
+
+@dataclass(frozen=True)
+class IgnorePatternSet:
+    """Ordered gitignore-style path ignore rules supporting ``!`` negation."""
+
+    rules: tuple[IgnorePatternRule, ...] = ()
+
+    @property
+    def raw_lines(self) -> list[str]:
+        return [rule.raw for rule in self.rules]
+
+    def is_ignored(self, path: str) -> bool:
+        """Return ``True`` when ``path`` is ignored after evaluating rules in order."""
+        normalized = normalize_repository_path(path)
+        if not normalized:
+            return False
+        ignored = False
+        for rule in self.rules:
+            if matches_any_glob_path(normalized, rule.globs):
+                ignored = not rule.negated
+        return ignored
+
+
+def _compile_ignore_line(raw_line: str) -> IgnorePatternRule | None:
+    line = raw_line.rstrip("\r\n")
+    # Strip trailing unescaped spaces while respecting `#` comments and blank lines.
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+
+    negated = False
+    expr = stripped
+    if expr.startswith(r"\#") or expr.startswith(r"\!"):
+        expr = expr[1:]
+    elif expr.startswith("!"):
+        negated = True
+        expr = expr[1:].strip()
+        if not expr:
+            return None
+
+    expr = expr.replace("\\", "/")
+    anchored = expr.startswith("/")
+    if anchored:
+        expr = expr.lstrip("/")
+    dir_only = expr.endswith("/") and not expr.endswith("/**")
+    if dir_only:
+        expr = expr.rstrip("/")
+    norm = normalize_repository_path(expr)
+    if not norm:
+        return None
+
+    has_internal_slash = "/" in norm
+    globs: list[str] = []
+    if anchored or has_internal_slash:
+        if dir_only:
+            globs.append(f"{norm}/**")
+        else:
+            globs.append(norm)
+            globs.append(f"{norm}/**")
+    else:
+        if dir_only:
+            globs.append(f"{norm}/**")
+            globs.append(f"**/{norm}/**")
+        else:
+            globs.append(norm)
+            globs.append(f"**/{norm}")
+            globs.append(f"{norm}/**")
+            globs.append(f"**/{norm}/**")
+
+    canonical = f"!{stripped[1:].strip()}" if negated else stripped
+    return IgnorePatternRule(
+        raw=canonical,
+        globs=tuple(dict.fromkeys(globs)),
+        negated=negated,
+    )
+
+
+def parse_ignore_lines(lines: Sequence[str]) -> IgnorePatternSet:
+    """Compile a sequence of ignore lines into an :class:`IgnorePatternSet`."""
+    compiled: list[IgnorePatternRule] = []
+    for line in lines:
+        rule = _compile_ignore_line(line)
+        if rule is not None:
+            compiled.append(rule)
+    return IgnorePatternSet(rules=tuple(compiled))
+
+
+def parse_ignore_file(content: str) -> IgnorePatternSet:
+    """Parse the text of an ``.openrabbit/ignore`` file into ordered rules."""
+    cleaned = content.lstrip("\ufeff")
+    return parse_ignore_lines(cleaned.splitlines())

@@ -68,6 +68,7 @@ class PathInstruction(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     path: str
+    exclude: list[str] = Field(default_factory=list)
     instructions: str
 
     @field_validator("path", "instructions")
@@ -77,6 +78,11 @@ class PathInstruction(BaseModel):
         if not stripped:
             raise ValueError("path instructions must be non-empty")
         return stripped
+
+    @field_validator("exclude")
+    @classmethod
+    def _normalise_exclude_patterns(cls, values: list[str]) -> list[str]:
+        return list(dict.fromkeys(value.strip() for value in values if value.strip()))
 
 
 class ReviewSettings(BaseModel):
@@ -96,6 +102,7 @@ class ReviewSettings(BaseModel):
     max_cost_per_pr_usd: float | None = Field(default=None, gt=0.0, le=100.0)
     path_include: list[str] = Field(default_factory=list)
     path_exclude: list[str] = Field(default_factory=list)
+    ignore_patterns: list[str] = Field(default_factory=list)
     path_instructions: list[PathInstruction] = Field(default_factory=list)
     ast_instructions: list[AstInstruction] = Field(default_factory=list)
     max_files: int = Field(default=80, ge=1, le=500)
@@ -104,7 +111,7 @@ class ReviewSettings(BaseModel):
     auto_summarize_prs: bool = True
     post_summary_in_pr_description: bool = True
 
-    @field_validator("path_include", "path_exclude")
+    @field_validator("path_include", "path_exclude", "ignore_patterns")
     @classmethod
     def _normalise_path_patterns(cls, values: list[str]) -> list[str]:
         return [value.strip() for value in values if value.strip()]
@@ -175,12 +182,31 @@ class PollingSettings(BaseModel):
     max_changed_files: int | None = Field(default=None, ge=1, le=1000)
 
 
+_POLICY_VAR_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_RESERVED_POLICY_VAR_KEYS = frozenset(
+    {
+        "reponame",
+        "repo_name",
+        "repofullname",
+        "repo_full_name",
+        "owner",
+        "defaultbranch",
+        "default_branch",
+        "vars",
+    }
+)
+
+
 class RepositorySettings(BaseModel):
-    """Which repository OpenRabbit watches when no ``--repo`` flag is given."""
+    """Target repository and central Policy Repo inheritance configuration."""
 
     model_config = ConfigDict(extra="forbid")
 
     target: str | None = None
+    policy_repo: str | None = None
+    policy_ref: str | None = None
+    policy_path: str | None = None
+    policy_vars: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("target")
     @classmethod
@@ -190,6 +216,72 @@ class RepositorySettings(BaseModel):
         if value.count("/") != 1 or not all(part.strip() for part in value.split("/")):
             raise ValueError("repository.target must be in 'owner/repo' form")
         return value
+
+    @field_validator("policy_repo")
+    @classmethod
+    def _validate_policy_repo(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped or stripped.lower() == "none":
+            return None
+        if any(ch in stripped for ch in ("\r", "\n", "\x00")):
+            raise ValueError("repository.policy_repo cannot contain control characters")
+        if stripped.count("/") != 1 or not all(part.strip() for part in stripped.split("/")):
+            raise ValueError("repository.policy_repo must be in 'owner/repo' form")
+        owner, repo = (part.strip() for part in stripped.split("/"))
+        return f"{owner}/{repo}"
+
+    @field_validator("policy_ref", "policy_path")
+    @classmethod
+    def _validate_optional_policy_locator(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped or stripped.lower() == "none":
+            return None
+        if any(ch in stripped for ch in ("\r", "\n", "\x00")):
+            raise ValueError("policy repository locator cannot contain control characters")
+        return stripped
+
+    @field_validator("policy_vars")
+    @classmethod
+    def _validate_policy_vars(cls, values: dict[str, str]) -> dict[str, str]:
+        cleaned: dict[str, str] = {}
+        for raw_key, raw_val in values.items():
+            key = str(raw_key).strip()
+            if not _POLICY_VAR_KEY_RE.fullmatch(key):
+                raise ValueError(
+                    f"repository.policy_vars key {raw_key!r} must be an ASCII identifier"
+                )
+            if key.lower() in _RESERVED_POLICY_VAR_KEYS:
+                raise ValueError(
+                    f"repository.policy_vars key {key!r} conflicts with a built-in policy variable"
+                )
+            if not isinstance(raw_val, str):
+                raise ValueError(f"repository.policy_vars[{key!r}] must be a string")
+            if any(ch in raw_val for ch in ("\r", "\n", "\x00")):
+                raise ValueError(
+                    f"repository.policy_vars[{key!r}] cannot contain newline or NUL characters"
+                )
+            cleaned[key] = raw_val
+        return cleaned
+
+    @model_validator(mode="after")
+    def _validate_exclusive_policy_source(self) -> Self:
+        if self.policy_repo is not None and self.policy_path is not None:
+            raise ValueError(
+                "Specify either repository.policy_repo or repository.policy_path, not both"
+            )
+        return self
+
+    @property
+    def policy_inheritance_explicitly_cleared(self) -> bool:
+        """Return ``True`` when policy inheritance was explicitly cleared on this repo."""
+        explicit_locator = (
+            "policy_repo" in self.model_fields_set or "policy_path" in self.model_fields_set
+        )
+        return explicit_locator and self.policy_repo is None and self.policy_path is None
 
 
 class GithubSettings(BaseModel):

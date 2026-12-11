@@ -19,6 +19,9 @@ from review_controls.glob_paths import (
     matches_glob_path as _matches_ast_path,
 )
 from review_controls.glob_paths import (
+    parse_ignore_lines as _parse_ignore_lines,
+)
+from review_controls.glob_paths import (
     payload_file_path as _file_path,
 )
 from review_controls.glob_paths import (
@@ -341,6 +344,8 @@ def profile_guidance(profile: str) -> str:
 
 
 def _skip_reason(path: str, settings: ReviewSettings) -> str | None:
+    if settings.ignore_patterns and _parse_ignore_lines(settings.ignore_patterns).is_ignored(path):
+        return "ignore_file"
     if settings.path_include and not _matches_any(path, settings.path_include):
         return "path_not_included"
     if _matches_any(path, settings.path_exclude):
@@ -358,7 +363,14 @@ def _matching_instructions(
     return [
         instruction
         for instruction in instructions
-        if any(_matches(path, instruction.path) for path in paths)
+        if any(
+            (_matches(path, instruction.path) or _matches_ast_path(path, instruction.path))
+            and not any(
+                _matches(path, excluded) or _matches_ast_path(path, excluded)
+                for excluded in instruction.exclude
+            )
+            for path in paths
+        )
     ]
 
 

@@ -341,7 +341,8 @@ def parse_check_run_agent_markdown(
         frontmatter = {str(k): v for k, v in loaded.items()}
 
     instructions = body.strip()
-    if not instructions:
+    enabled = _coerce_bool(frontmatter.get("enabled"), field_name="enabled", default=True)
+    if enabled and not instructions:
         raise CheckRunAgentParseError(
             f"Check Run Agent '{normalized_rel}' has no Markdown instructions."
         )
@@ -361,7 +362,6 @@ def parse_check_run_agent_markdown(
     else:
         raise CheckRunAgentParseError("Frontmatter 'name'/'title' must be a non-empty string.")
 
-    enabled = _coerce_bool(frontmatter.get("enabled"), field_name="enabled", default=True)
     include = _coerce_string_list(frontmatter.get("include"), field_name="include")
     exclude = _coerce_string_list(frontmatter.get("exclude"), field_name="exclude")
 

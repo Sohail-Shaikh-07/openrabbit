@@ -67,6 +67,16 @@ class RepositoryFileContent(_APIObject):
     size: int
 
 
+class RepositoryDirectoryEntry(_APIObject):
+    """One entry returned by ``GET /repos/{owner}/{repo}/contents/{dir}``."""
+
+    type: str
+    name: str
+    path: str
+    size: int = 0
+    sha: str | None = None
+
+
 class BranchCommit(_APIObject):
     """The commit at the tip of a branch."""
 
