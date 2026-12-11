@@ -216,6 +216,25 @@ class PullRequestReviewComment(_APIObject):
     updated_at: datetime
 
 
+class ReviewThreadCommentSummary(_APIObject):
+    """Compact comment summary returned inside a GraphQL PR review thread."""
+
+    id: int
+    author_login: str
+    body: str = ""
+
+
+class PullRequestReviewThread(_APIObject):
+    """Resolution status and metadata for one GitHub PR review thread."""
+
+    node_id: str
+    is_resolved: bool
+    is_outdated: bool = False
+    path: str | None = None
+    line: int | None = None
+    comments: list[ReviewThreadCommentSummary] = Field(default_factory=list)
+
+
 class IssueComment(_APIObject):
     """A top-level issue/PR conversation comment."""
 

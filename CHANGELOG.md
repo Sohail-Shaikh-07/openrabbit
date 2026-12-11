@@ -4,6 +4,7 @@ All notable changes to OpenRabbit are documented in this file.
 
 ## Unreleased
 
+- Added Approvability Preview Mode publishing, TOCTOU-safe idempotent GitHub `APPROVE` review submission, paginated GraphQL review-thread querying (`GitHubClient.list_pull_review_threads`), persistent snapshot/audit ledger storage, and automatic Approvability rerun on final `pull_request_review_thread` resolution (`review_controls.approvability_runner`, `cli.commands.start`, `cli.commands.server`) (`OP-188`).
 - Added Approvability Policy Engine and `.openrabbit/approvability.md` / `.macroscope/approvability.md` parser (`review_controls.approvability` and `configs.ApprovabilitySettings`) with frontmatter override precedence, rename-safe `never_approve` / `only_approve` / `always_approve` path rules, `permissive` vs `strict` mode thresholds, `min_blocking_severity` (`low`..`critical` and `off`), `eligible_once_threads_resolved` tracking, fail-closed parse/LLM verification, and Macroscope-compatible Check Run conclusions (`OP-187`).
 - Added Markdown Check Run Agents parser, scope filter, and concurrent executor (`review_controls.check_run_agents` and `review_controls.glob_paths`) supporting `.openrabbit/check-run-agents/**/*.md` and `.macroscope/check-run-agents/**/*.md` compatibility with relative-path override precedence, glob/author/label/branch filtering, per-run budget caps, required-status-check skipped reporting, and `GitHubCheckRunPublisher` integration (`OP-186`).
 
