@@ -112,10 +112,15 @@ class ReviewSettings(BaseModel):
     auto_summarize_prs: bool = True
     post_summary_in_pr_description: bool = True
 
-    @field_validator("path_include", "path_exclude", "ignore_patterns")
+    @field_validator("path_include", "path_exclude")
     @classmethod
     def _normalise_path_patterns(cls, values: list[str]) -> list[str]:
         return [value.strip() for value in values if value.strip()]
+
+    @field_validator("ignore_patterns")
+    @classmethod
+    def _normalise_ignore_patterns(cls, values: list[str]) -> list[str]:
+        return [value.rstrip("\r\n") for value in values if value.strip()]
 
 
 class ModelSettings(BaseModel):

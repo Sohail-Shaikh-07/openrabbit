@@ -136,6 +136,16 @@ def test_template_interpolation_preserves_github_actions_and_prevents_yaml_injec
     assert rule.title == "checkout-api — sec: [core] #1"
     assert "Protect `release/2026` in `acme/checkout-api`." in rule.instructions
 
+    empty_fm = "---\n\n---\n{{ .Owner }} empty frontmatter guidance.\n"
+    rendered_empty_fm, empty_fm_warnings = interpolate_markdown_with_frontmatter(empty_fm, ctx)
+    assert empty_fm_warnings == ()
+    empty_rule = parse_correctness_markdown(
+        rendered_empty_fm,
+        relative_id="empty_fm.md",
+        source_path="acme/policy:.openrabbit/correctness/empty_fm.md",
+    )
+    assert empty_rule.instructions == "acme empty frontmatter guidance."
+
 
 def test_parse_ignore_file_and_review_controls_integration() -> None:
     ignore_text = (
@@ -144,7 +154,12 @@ def test_parse_ignore_file_and_review_controls_integration() -> None:
         "*.snap\n"
         "!src/critical.snap\n"
         "/docs/internal/**\n"
-        r"\#literal-hash.py" + "\n"
+        + r"\#literal-hash.py"
+        + "\n"
+        + r"\*"
+        + "\n"
+        + r"foo\?bar\[1\].py"
+        + "\n"
     )
     ignore_set = parse_ignore_file(ignore_text)
     assert ignore_set.is_ignored("vendor/lib/foo.py") is True
@@ -156,6 +171,10 @@ def test_parse_ignore_file_and_review_controls_integration() -> None:
     assert ignore_set.is_ignored("docs/internal/roadmap.md") is True
     assert ignore_set.is_ignored("packages/docs/internal/roadmap.md") is False
     assert ignore_set.is_ignored("#literal-hash.py") is True
+    assert ignore_set.is_ignored("*") is True
+    assert ignore_set.is_ignored("dir/*") is True
+    assert ignore_set.is_ignored("foo?bar[1].py") is True
+    assert ignore_set.is_ignored("fooXbar1.py") is False
     assert ignore_set.is_ignored("src/service.py") is False
 
     review_settings = ReviewSettings(ignore_patterns=ignore_set.raw_lines)
@@ -601,12 +620,16 @@ def test_invalid_inherited_policy_config_raises_policy_inheritance_error_and_pre
     )
     local_dir = tmp_path / "local"
     local_dir.mkdir()
-    with pytest.raises(PolicyInheritanceError, match="Invalid inherited policy config"):
-        resolve_policy_cascade(
-            load_local_policy_bundle(local_dir, origin="local"),
-            load_local_policy_bundle(bad_policy, origin="policy"),
-            template_context=PolicyTemplateContext.from_repo_full_name("acme/app"),
-        )
+    bad_cascade = resolve_policy_cascade(
+        load_local_policy_bundle(local_dir, origin="local"),
+        load_local_policy_bundle(bad_policy, origin="policy"),
+        template_context=PolicyTemplateContext.from_repo_full_name("acme/app"),
+    )
+    assert bad_cascade.has_errors is True
+    assert bad_cascade.config_error is not None
+    assert "Invalid inherited policy config" in bad_cascade.config_error[1]
+    with pytest.raises(PolicyInheritanceError, match="Cannot apply policy config with error"):
+        bad_cascade.apply_to_settings(Settings())
 
     ordered_policy = tmp_path / "ordered-policy"
     (ordered_policy / ".openrabbit").mkdir(parents=True)

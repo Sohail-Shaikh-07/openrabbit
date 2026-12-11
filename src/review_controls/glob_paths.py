@@ -107,35 +107,104 @@ class IgnorePatternSet:
         return ignored
 
 
+def _strip_unescaped_trailing_space(value: str) -> str:
+    end = len(value)
+    while end > 0 and value[end - 1] in (" ", "\t"):
+        backslashes = 0
+        cursor = end - 2
+        while cursor >= 0 and value[cursor] == "\\":
+            backslashes += 1
+            cursor -= 1
+        if backslashes % 2 == 1:
+            break
+        end -= 1
+    return value[:end]
+
+
+def _has_unescaped_trailing_slash(value: str) -> bool:
+    if not value.endswith("/") or value.endswith("/**"):
+        return False
+    backslashes = 0
+    cursor = len(value) - 2
+    while cursor >= 0 and value[cursor] == "\\":
+        backslashes += 1
+        cursor -= 1
+    return backslashes % 2 == 0
+
+
+def _unescape_ignore_segments(expr: str) -> list[str] | None:
+    segments: list[str] = []
+    current: list[str] = []
+    idx = 0
+    length = len(expr)
+    while idx < length:
+        ch = expr[idx]
+        if ch == "\\":
+            if idx + 1 >= length:
+                return None
+            nxt = expr[idx + 1]
+            idx += 2
+            if nxt == "*":
+                current.append("[*]")
+            elif nxt == "?":
+                current.append("[?]")
+            elif nxt == "[":
+                current.append("[[]")
+            elif nxt == "]":
+                current.append("[]]")
+            elif nxt in ("/", "\\"):
+                # Normalized POSIX repository path segments never contain literal `/` or `\`.
+                return None
+            else:
+                current.append(nxt)
+        elif ch == "/":
+            part = "".join(current)
+            if part == "..":
+                return None
+            if part and part != ".":
+                segments.append(part)
+            current = []
+            idx += 1
+        else:
+            current.append(ch)
+            idx += 1
+
+    tail = "".join(current)
+    if tail == "..":
+        return None
+    if tail and tail != ".":
+        segments.append(tail)
+    return segments or None
+
+
 def _compile_ignore_line(raw_line: str) -> IgnorePatternRule | None:
-    line = raw_line.rstrip("\r\n")
-    # Strip trailing unescaped spaces while respecting `#` comments and blank lines.
-    stripped = line.strip()
-    if not stripped or stripped.startswith("#"):
+    line = _strip_unescaped_trailing_space(raw_line.rstrip("\r\n").lstrip(" \t"))
+    if not line or line.startswith("#"):
         return None
 
     negated = False
-    expr = stripped
-    if expr.startswith(r"\#") or expr.startswith(r"\!"):
-        expr = expr[1:]
-    elif expr.startswith("!"):
+    expr = line
+    if expr.startswith("!"):
         negated = True
-        expr = expr[1:].strip()
+        expr = _strip_unescaped_trailing_space(expr[1:].lstrip(" \t"))
         if not expr:
             return None
+    canonical = f"!{expr}" if negated else line
 
-    expr = expr.replace("\\", "/")
     anchored = expr.startswith("/")
-    if anchored:
-        expr = expr.lstrip("/")
-    dir_only = expr.endswith("/") and not expr.endswith("/**")
-    if dir_only:
-        expr = expr.rstrip("/")
-    norm = normalize_repository_path(expr)
-    if not norm:
-        return None
+    while expr.startswith("/"):
+        expr = expr[1:]
 
-    has_internal_slash = "/" in norm
+    dir_only = _has_unescaped_trailing_slash(expr)
+    while _has_unescaped_trailing_slash(expr):
+        expr = expr[:-1]
+
+    segments = _unescape_ignore_segments(expr)
+    if not segments:
+        return None
+    norm = "/".join(segments)
+
+    has_internal_slash = len(segments) > 1
     globs: list[str] = []
     if anchored or has_internal_slash:
         if dir_only:
@@ -153,7 +222,6 @@ def _compile_ignore_line(raw_line: str) -> IgnorePatternRule | None:
             globs.append(f"{norm}/**/*")
             globs.append(f"**/{norm}/**/*")
 
-    canonical = f"!{stripped[1:].strip()}" if negated else stripped
     return IgnorePatternRule(
         raw=canonical,
         globs=tuple(dict.fromkeys(globs)),

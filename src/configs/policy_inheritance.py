@@ -279,7 +279,7 @@ def interpolate_markdown_with_frontmatter(
                         allow_unicode=True,
                     ).rstrip("\r\n")
                     return (f"---\n{dumped}\n---\n{rendered_body}", merged_warnings)
-                return (f"---\n---\n{rendered_body}", merged_warnings)
+                return (f"---\n\n---\n{rendered_body}", merged_warnings)
 
     return interpolate_policy_template(content, context)
 
@@ -1280,6 +1280,10 @@ class ResolvedPolicyCascade:
         local_config_raw: Mapping[str, Any] | None = None,
     ) -> Settings:
         """Return a new :class:`Settings` with inherited policy config, ignore, and correctness rules."""
+        if self.config_error is not None:
+            raise PolicyInheritanceError(
+                f"Cannot apply policy config with error in '{self.config_error[0]}': {self.config_error[1]}"
+            )
         explicit_local = (
             dict(local_config_raw)
             if local_config_raw is not None
@@ -1359,35 +1363,20 @@ class ResolvedPolicyCascade:
         max_agents: int = 25,
     ) -> CheckRunAgentDiscoveryResult:
         """Parse cascaded ``check-run-agents/**/*.md`` files with local overrides applied."""
-        from review_controls.check_run_agents import (
-            CheckRunAgentDefinition,
-            CheckRunAgentDiscoveryResult,
-            CheckRunAgentParseError,
-            _disambiguate_agent_titles,
-            parse_check_run_agent_markdown,
-        )
+        from review_controls.check_run_agents import load_check_run_agent_entries
 
-        parsed_agents: list[CheckRunAgentDefinition] = []
-        errors: list[tuple[str, str]] = list(self.check_run_agent_errors)
-        for entry in self.check_run_agent_files:
-            if len(parsed_agents) >= max_agents:
-                errors.append((entry.source_path, "max_agents_limit_reached"))
-                continue
-            try:
-                parsed = parse_check_run_agent_markdown(
+        return load_check_run_agent_entries(
+            [
+                (
+                    entry.relative_id,
+                    entry.source_path,
+                    entry.namespace,
                     entry.content,
-                    relative_id=entry.relative_id,
-                    source_path=entry.source_path,
-                    source_namespace=entry.namespace,
                 )
-            except CheckRunAgentParseError as exc:
-                errors.append((entry.source_path, str(exc)))
-                continue
-            parsed_agents.append(parsed)
-
-        return CheckRunAgentDiscoveryResult(
-            agents=_disambiguate_agent_titles(tuple(parsed_agents)),
-            errors=tuple(errors),
+                for entry in self.check_run_agent_files
+            ],
+            pre_errors=self.check_run_agent_errors,
+            max_agents=max_agents,
         )
 
 
@@ -1415,11 +1404,15 @@ def resolve_policy_cascade(
         if policy_bundle.config_error is not None:
             config_error = policy_bundle.config_error
         elif policy_bundle.config_file is not None:
-            inherited_config, cfg_warnings = _extract_safe_policy_config(
-                policy_bundle.config_file,
-                template_context=template_context,
-            )
-            _add_warnings(cfg_warnings)
+            try:
+                inherited_config, cfg_warnings = _extract_safe_policy_config(
+                    policy_bundle.config_file,
+                    template_context=template_context,
+                )
+            except PolicyInheritanceError as exc:
+                config_error = (policy_bundle.config_file.source_path, str(exc))
+            else:
+                _add_warnings(cfg_warnings)
 
     # 2. Ignore file cascade: local ignore replaces the ENTIRE policy ignore, even when empty!
     ignore_source: Literal["local", "policy", "none"] = "none"
