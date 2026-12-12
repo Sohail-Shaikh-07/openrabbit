@@ -13,10 +13,12 @@ import logging
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 
+from configs.schema import MinCommentSeverity
 from github_.client import GitHubClient
 from github_.inline_comments import format_inline_review_comment, normalize_repo_path
 from github_.models import ReviewComment
 from ranking.ranker import RankedFinding
+from review_controls.eligibility import filter_by_min_comment_severity
 
 logger = logging.getLogger(__name__)
 
@@ -58,15 +60,17 @@ class GitHubPublisher:
         valid_diff_lines: Mapping[str, AbstractSet[int]] | None = None,
         replacement_spans: Mapping[tuple[str, int], tuple[int, int]] | None = None,
         committable_suggestions: bool = True,
+        min_comment_severity: MinCommentSeverity = "off",
     ) -> None:
         """Post a GitHub pull request review from *ranked* findings."""
-        if not ranked:
-            logger.info("No findings to publish for PR #%d", pr_number)
+        eligible_ranked = filter_by_min_comment_severity(ranked, min_comment_severity)
+        if not eligible_ranked:
+            logger.info("No findings above severity threshold to publish for PR #%d", pr_number)
             return
 
         comments: list[ReviewComment] = []
         unanchored: list[RankedFinding] = []
-        for rf in ranked:
+        for rf in eligible_ranked:
             if valid_diff_lines is not None and not _is_line_in_diff(
                 rf.finding.file, rf.finding.line, valid_diff_lines
             ):
@@ -85,7 +89,7 @@ class GitHubPublisher:
                     )
                 )
 
-        body = _build_summary(ranked, unanchored=unanchored)
+        body = _build_summary(eligible_ranked, unanchored=unanchored)
 
         if self._client is not None:
             review = await self._client.create_review(

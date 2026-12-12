@@ -10,18 +10,21 @@ re-process every open PR.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+import os
+import uuid
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
 
 @dataclass(frozen=True)
 class SeenPullRequest:
-    """The minimal slice of PR state we need to detect changes."""
+    """The minimal slice of PR state we need to detect changes and review caps."""
 
     number: int
     updated_at: str
     head_sha: str
+    automatic_reviews_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,34 @@ class PollState:
         merged = dict(self.pull_requests)
         merged[pr.number] = pr
         return PollState(pull_requests=merged)
+
+    def automatic_reviews_for(self, pr_number: int) -> int:
+        seen = self.pull_requests.get(pr_number)
+        return seen.automatic_reviews_count if seen is not None else 0
+
+    def increment_automatic_reviews(
+        self,
+        pr_number: int,
+        *,
+        updated_at: str = "",
+        head_sha: str = "",
+    ) -> PollState:
+        existing = self.pull_requests.get(pr_number)
+        if existing is None:
+            updated = SeenPullRequest(
+                number=pr_number,
+                updated_at=updated_at,
+                head_sha=head_sha,
+                automatic_reviews_count=1,
+            )
+        else:
+            updated = replace(
+                existing,
+                updated_at=updated_at or existing.updated_at,
+                head_sha=head_sha or existing.head_sha,
+                automatic_reviews_count=existing.automatic_reviews_count + 1,
+            )
+        return self.with_pull_request(updated)
 
 
 class StateStore(Protocol):
@@ -86,6 +117,7 @@ class FileStateStore:
                 number=int(entry["number"]),
                 updated_at=str(entry["updated_at"]),
                 head_sha=str(entry["head_sha"]),
+                automatic_reviews_count=max(0, int(entry.get("automatic_reviews_count", 0))),
             )
             for entry in raw.get("pull_requests", [])
         }
@@ -99,11 +131,16 @@ class FileStateStore:
                     "number": pr.number,
                     "updated_at": pr.updated_at,
                     "head_sha": pr.head_sha,
+                    "automatic_reviews_count": pr.automatic_reviews_count,
                 }
                 for pr in state.pull_requests.values()
             ],
         }
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(self._path.suffix + ".tmp")
-        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-        tmp.replace(self._path)
+        tmp = self._path.with_name(f"{self._path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+            tmp.replace(self._path)
+        finally:
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)

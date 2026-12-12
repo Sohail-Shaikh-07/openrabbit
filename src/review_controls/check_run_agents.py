@@ -19,7 +19,6 @@ compatibility for ``.macroscope/check-run-agents/**/*.md``:
 from __future__ import annotations
 
 import asyncio
-import fnmatch
 import re
 import time
 from collections.abc import Mapping, Sequence
@@ -54,6 +53,7 @@ from github_.check_runs import (
 from github_.models import CheckRun
 from ranking.grounding import filter_grounded_findings
 from review_controls.glob_paths import (
+    matches_any_branch_pattern,
     matches_any_glob_path,
     normalize_repository_path,
     payload_file_path,
@@ -686,10 +686,7 @@ def _disambiguate_agent_titles(
 
 
 def _matches_branch_list(branch: str, patterns: Sequence[str]) -> bool:
-    for pattern in patterns:
-        if fnmatch.fnmatchcase(branch, pattern) or branch.casefold() == pattern.casefold():
-            return True
-    return False
+    return matches_any_branch_pattern(branch, patterns)
 
 
 def evaluate_check_run_agent_scope(

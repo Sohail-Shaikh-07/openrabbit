@@ -126,7 +126,7 @@ def apply_review_controls(
 
     for file_ in files:
         path = _file_path(file_)
-        reason = _skip_reason(path, settings)
+        reason = _skip_reason(path, settings, file_=file_)
         if reason is not None:
             skipped.append(SkippedPath(path=path, reason=reason))
             continue
@@ -197,22 +197,23 @@ async def prepare_review_controls(
         settings,
         source_warnings=[item.warning for item in files if item.warning is not None],
     )
-    initial_instructions = getattr(
-        initial.filtered_payload,
+    combined_skipped = [*initial.skipped_paths, *enriched_result.skipped_paths]
+    effective_instructions = getattr(
+        enriched_result.filtered_payload,
         "openrabbit_path_instructions",
-        [],
+        getattr(initial.filtered_payload, "openrabbit_path_instructions", []),
     )
     _attach_control_metadata(
         enriched_result.filtered_payload,
         settings,
-        initial_instructions,
-        initial.skipped_paths,
+        effective_instructions,
+        combined_skipped,
         enriched_result.ast_matches,
         enriched_result.warnings,
     )
     return ReviewControlResult(
         filtered_payload=enriched_result.filtered_payload,
-        skipped_paths=initial.skipped_paths,
+        skipped_paths=combined_skipped,
         ast_matches=enriched_result.ast_matches,
         warnings=enriched_result.warnings,
         unsupported_paths=enriched_result.unsupported_paths,
@@ -343,7 +344,35 @@ def profile_guidance(profile: str) -> str:
     return "Surface concrete security, correctness, performance, architecture, and test risks with changed-line evidence."
 
 
-def _skip_reason(path: str, settings: ReviewSettings) -> str | None:
+def _estimated_file_size_bytes(file_: Any) -> int:
+    for attr_owner in (file_, getattr(file_, "file", None)):
+        if attr_owner is None:
+            continue
+        for attr_name in ("size_bytes", "size"):
+            raw_size = getattr(attr_owner, attr_name, None)
+            if isinstance(raw_size, int) and not isinstance(raw_size, bool) and raw_size >= 0:
+                return raw_size
+
+    source_text = getattr(file_, "source_text", None)
+    if isinstance(source_text, str):
+        return len(source_text.encode("utf-8"))
+
+    patch = getattr(file_, "patch", None)
+    if not isinstance(patch, str):
+        api_file = getattr(file_, "file", None)
+        patch = getattr(api_file, "patch", None) if api_file is not None else None
+    if isinstance(patch, str) and patch:
+        kept_bytes = 0
+        for raw_line in patch.splitlines(keepends=True):
+            if raw_line.startswith(("+++", "---", "@@", "\\")):
+                continue
+            if raw_line.startswith(("+", " ")):
+                kept_bytes += len(raw_line[1:].encode("utf-8"))
+        return kept_bytes
+    return 0
+
+
+def _skip_reason(path: str, settings: ReviewSettings, *, file_: Any = None) -> str | None:
     if settings.ignore_patterns and _parse_ignore_lines(settings.ignore_patterns).is_ignored(path):
         return "ignore_file"
     if settings.path_include and not _matches_any(path, settings.path_include):
@@ -352,6 +381,12 @@ def _skip_reason(path: str, settings: ReviewSettings) -> str | None:
         return "path_excluded"
     if not settings.include_generated and _is_generated_path(path):
         return "generated"
+    if (
+        file_ is not None
+        and settings.max_file_size_kb is not None
+        and _estimated_file_size_bytes(file_) > settings.max_file_size_kb * 1024
+    ):
+        return "max_file_size_kb"
     return None
 
 

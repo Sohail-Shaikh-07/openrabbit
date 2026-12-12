@@ -62,6 +62,24 @@ def matches_any_glob_path(path: str, patterns: tuple[str, ...] | list[str]) -> b
     return any(matches_glob_path(path, pattern) for pattern in patterns)
 
 
+def matches_branch_pattern(branch: str, pattern: str) -> bool:
+    """Match a Git branch name against an exact, case-insensitive, or glob pattern."""
+    cleaned_branch = branch.strip()
+    cleaned_pattern = pattern.strip()
+    if not cleaned_branch or not cleaned_pattern:
+        return False
+    return (
+        cleaned_branch.casefold() == cleaned_pattern.casefold()
+        or fnmatch.fnmatchcase(cleaned_branch, cleaned_pattern)
+        or matches_glob_path(cleaned_branch, cleaned_pattern)
+    )
+
+
+def matches_any_branch_pattern(branch: str, patterns: Sequence[str]) -> bool:
+    """Return ``True`` when ``branch`` matches at least one pattern in ``patterns``."""
+    return any(matches_branch_pattern(branch, pattern) for pattern in patterns)
+
+
 def payload_file_path(file_: Any) -> str:
     """Extract the repository path from a ``ParsedFile`` or ``PullRequestFile``."""
     return str(getattr(file_, "path", "") or getattr(getattr(file_, "file", None), "filename", ""))

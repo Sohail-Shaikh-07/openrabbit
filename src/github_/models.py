@@ -97,6 +97,7 @@ class PullRequestRef(_APIObject):
     ref: str
     sha: str
     label: str
+    repo: Repository | None = None
 
 
 class Label(_APIObject):
