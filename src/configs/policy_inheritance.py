@@ -25,7 +25,7 @@ import asyncio
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -1294,19 +1294,7 @@ class ResolvedPolicyCascade:
         local_config_raw: Mapping[str, Any] | None = None,
     ) -> Settings:
         """Return a new :class:`Settings` with inherited policy config, ignore, and correctness rules."""
-        if self.config_error is not None:
-            raise PolicyInheritanceError(
-                f"Cannot apply policy config with error in '{self.config_error[0]}': {self.config_error[1]}"
-            )
-        if self.ignore_error is not None:
-            raise PolicyInheritanceError(
-                f"Cannot apply policy ignore with error in '{self.ignore_error[0]}': {self.ignore_error[1]}"
-            )
-        if self.correctness_errors:
-            first_path, first_reason = self.correctness_errors[0]
-            raise PolicyInheritanceError(
-                f"Cannot apply policy correctness rules with error in '{first_path}': {first_reason}"
-            )
+        validate_policy_cascade_for_settings(self)
         explicit_local = (
             dict(local_config_raw)
             if local_config_raw is not None
@@ -1324,27 +1312,10 @@ class ResolvedPolicyCascade:
                 inherited_patterns = list(review_dict.get("ignore_patterns") or [])
                 review_dict["ignore_patterns"] = [*inherited_patterns, *self.ignore_set.raw_lines]
 
-        existing_instructions: list[Any] = list(review_dict.get("path_instructions") or [])
-        seen_keys: set[tuple[str, tuple[str, ...], str]] = set()
-        for item in existing_instructions:
-            if isinstance(item, PathInstruction):
-                seen_keys.add((item.path, tuple(item.exclude), item.instructions))
-            elif isinstance(item, Mapping):
-                seen_keys.add(
-                    (
-                        str(item.get("path", "")).strip(),
-                        tuple(str(x).strip() for x in (item.get("exclude") or [])),
-                        str(item.get("instructions", "")).strip(),
-                    )
-                )
-
-        for rule in self.correctness_rules:
-            for pi in rule.to_path_instructions():
-                dedup_key = (pi.path, tuple(pi.exclude), pi.instructions)
-                if dedup_key not in seen_keys:
-                    seen_keys.add(dedup_key)
-                    existing_instructions.append(pi.model_dump())
-
+        existing_instructions, _, _ = merge_correctness_path_instructions(
+            list(review_dict.get("path_instructions") or []),
+            self.correctness_rules,
+        )
         if existing_instructions:
             review_dict["path_instructions"] = existing_instructions
         if review_dict or "review" in merged:
@@ -1401,6 +1372,62 @@ class ResolvedPolicyCascade:
             pre_errors=self.check_run_agent_errors,
             max_agents=max_agents,
         )
+
+
+def validate_policy_cascade_for_settings(cascade: ResolvedPolicyCascade) -> None:
+    """Fail closed with :class:`PolicyInheritanceError` when settings-affecting files failed."""
+    if cascade.config_error is not None:
+        raise PolicyInheritanceError(
+            f"Cannot apply policy config with error in '{cascade.config_error[0]}': "
+            f"{cascade.config_error[1]}"
+        )
+    if cascade.ignore_error is not None:
+        raise PolicyInheritanceError(
+            f"Cannot apply policy ignore with error in '{cascade.ignore_error[0]}': "
+            f"{cascade.ignore_error[1]}"
+        )
+    if cascade.correctness_errors:
+        first_path, first_reason = cascade.correctness_errors[0]
+        raise PolicyInheritanceError(
+            f"Cannot apply policy correctness rules with error in '{first_path}': {first_reason}"
+        )
+
+
+def merge_correctness_path_instructions(
+    existing: Sequence[Any],
+    rules: Sequence[CorrectnessMarkdownRule],
+) -> tuple[list[Any], bool, bool]:
+    """Append enabled correctness rules into ``existing`` without exact duplicates.
+
+    Returns ``(merged_instructions, added_local_rule, added_policy_rule)``.
+    """
+    output: list[Any] = list(existing)
+    seen_keys: set[tuple[str, tuple[str, ...], str]] = set()
+    for item in output:
+        if isinstance(item, PathInstruction):
+            seen_keys.add((item.path, tuple(item.exclude), item.instructions))
+        elif isinstance(item, Mapping):
+            seen_keys.add(
+                (
+                    str(item.get("path", "")).strip(),
+                    tuple(str(x).strip() for x in (item.get("exclude") or [])),
+                    str(item.get("instructions", "")).strip(),
+                )
+            )
+
+    added_local = False
+    added_policy = False
+    for rule in rules:
+        for pi in rule.to_path_instructions():
+            dedup_key = (pi.path, tuple(pi.exclude), pi.instructions)
+            if dedup_key not in seen_keys:
+                seen_keys.add(dedup_key)
+                output.append(pi.model_dump())
+                if rule.origin == "local":
+                    added_local = True
+                else:
+                    added_policy = True
+    return (output, added_local, added_policy)
 
 
 def resolve_policy_cascade(
@@ -1721,9 +1748,11 @@ __all__ = [
     "interpolate_yaml_structure",
     "load_github_policy_bundle",
     "load_local_policy_bundle",
+    "merge_correctness_path_instructions",
     "parse_correctness_markdown",
     "parse_ignore_file",
     "parse_ignore_lines",
     "resolve_policy_cascade",
     "resolve_repository_policy_inheritance",
+    "validate_policy_cascade_for_settings",
 ]
