@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import copy
 import fnmatch
-from dataclasses import is_dataclass, replace
+from collections.abc import Sequence
+from dataclasses import dataclass, is_dataclass, replace
 from typing import Any
 
 
@@ -73,3 +74,176 @@ def payload_with_files(pr_payload: Any, files: list[Any]) -> Any:
     filtered = copy.copy(pr_payload)
     filtered.files = files
     return filtered
+
+
+@dataclass(frozen=True)
+class IgnorePatternRule:
+    """One parsed rule from an ``.openrabbit/ignore`` or ``.macroscope/ignore`` file."""
+
+    raw: str
+    globs: tuple[str, ...]
+    negated: bool = False
+
+
+@dataclass(frozen=True)
+class IgnorePatternSet:
+    """Ordered gitignore-style path ignore rules supporting ``!`` negation."""
+
+    rules: tuple[IgnorePatternRule, ...] = ()
+
+    @property
+    def raw_lines(self) -> list[str]:
+        return [rule.raw for rule in self.rules]
+
+    def is_ignored(self, path: str) -> bool:
+        """Return ``True`` when ``path`` is ignored after evaluating rules in order."""
+        normalized = normalize_repository_path(path)
+        if not normalized:
+            return False
+        ignored = False
+        for rule in self.rules:
+            if matches_any_glob_path(normalized, rule.globs):
+                ignored = not rule.negated
+        return ignored
+
+
+def _strip_unescaped_trailing_space(value: str) -> str:
+    end = len(value)
+    while end > 0 and value[end - 1] in (" ", "\t"):
+        backslashes = 0
+        cursor = end - 2
+        while cursor >= 0 and value[cursor] == "\\":
+            backslashes += 1
+            cursor -= 1
+        if backslashes % 2 == 1:
+            break
+        end -= 1
+    return value[:end]
+
+
+def _has_unescaped_trailing_slash(value: str) -> bool:
+    if not value.endswith("/") or value.endswith("/**"):
+        return False
+    backslashes = 0
+    cursor = len(value) - 2
+    while cursor >= 0 and value[cursor] == "\\":
+        backslashes += 1
+        cursor -= 1
+    return backslashes % 2 == 0
+
+
+def _unescape_ignore_segments(expr: str) -> list[str] | None:
+    segments: list[str] = []
+    current: list[str] = []
+    idx = 0
+    length = len(expr)
+    while idx < length:
+        ch = expr[idx]
+        if ch == "\\":
+            if idx + 1 >= length:
+                return None
+            nxt = expr[idx + 1]
+            idx += 2
+            if nxt == "*":
+                current.append("[*]")
+            elif nxt == "?":
+                current.append("[?]")
+            elif nxt == "[":
+                current.append("[[]")
+            elif nxt == "]":
+                current.append("[]]")
+            elif nxt == " ":
+                current.append("[ ]")
+            elif nxt == "\t":
+                current.append("[\t]")
+            elif nxt in ("/", "\\"):
+                # Normalized POSIX repository path segments never contain literal `/` or `\`.
+                return None
+            else:
+                current.append(nxt)
+        elif ch == "/":
+            part = "".join(current)
+            if part == "..":
+                return None
+            if part and part != ".":
+                segments.append(part)
+            current = []
+            idx += 1
+        else:
+            current.append(ch)
+            idx += 1
+
+    tail = "".join(current)
+    if tail == "..":
+        return None
+    if tail and tail != ".":
+        segments.append(tail)
+    return segments or None
+
+
+def _compile_ignore_line(raw_line: str) -> IgnorePatternRule | None:
+    line = _strip_unescaped_trailing_space(raw_line.rstrip("\r\n").lstrip(" \t"))
+    if not line or line.startswith("#"):
+        return None
+
+    negated = False
+    expr = line
+    if expr.startswith("!"):
+        negated = True
+        expr = _strip_unescaped_trailing_space(expr[1:].lstrip(" \t"))
+        if not expr:
+            return None
+    canonical = f"!{expr}" if negated else line
+
+    anchored = expr.startswith("/")
+    while expr.startswith("/"):
+        expr = expr[1:]
+
+    dir_only = _has_unescaped_trailing_slash(expr)
+    while _has_unescaped_trailing_slash(expr):
+        expr = expr[:-1]
+
+    segments = _unescape_ignore_segments(expr)
+    if not segments:
+        return None
+    norm = "/".join(segments)
+
+    has_internal_slash = len(segments) > 1
+    globs: list[str] = []
+    if anchored or has_internal_slash:
+        if dir_only:
+            globs.append(f"{norm}/**/*")
+        else:
+            globs.append(norm)
+            globs.append(f"{norm}/**/*")
+    else:
+        if dir_only:
+            globs.append(f"{norm}/**/*")
+            globs.append(f"**/{norm}/**/*")
+        else:
+            globs.append(norm)
+            globs.append(f"**/{norm}")
+            globs.append(f"{norm}/**/*")
+            globs.append(f"**/{norm}/**/*")
+
+    return IgnorePatternRule(
+        raw=canonical,
+        globs=tuple(dict.fromkeys(globs)),
+        negated=negated,
+    )
+
+
+def parse_ignore_lines(lines: Sequence[str]) -> IgnorePatternSet:
+    """Compile a sequence of ignore lines into an :class:`IgnorePatternSet`."""
+    compiled: list[IgnorePatternRule] = []
+    for line in lines:
+        rule = _compile_ignore_line(line)
+        if rule is not None:
+            compiled.append(rule)
+    return IgnorePatternSet(rules=tuple(compiled))
+
+
+def parse_ignore_file(content: str) -> IgnorePatternSet:
+    """Parse the text of an ``.openrabbit/ignore`` file into ordered rules."""
+    cleaned = content.lstrip("\ufeff")
+    return parse_ignore_lines(cleaned.splitlines())

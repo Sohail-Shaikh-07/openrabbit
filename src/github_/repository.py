@@ -25,6 +25,7 @@ from github_.models import (
     PullRequestState,
     PullRequestSummary,
     Repository,
+    RepositoryDirectoryEntry,
     Review,
     ReviewComment,
     ReviewEvent,
@@ -65,6 +66,19 @@ class RepositoryHandle:
             path,
             ref,
             max_bytes=max_bytes,
+        )
+
+    async def list_directory_contents(
+        self,
+        path: str,
+        *,
+        ref: str | None = None,
+    ) -> list[RepositoryDirectoryEntry]:
+        return await self.client.list_directory_contents(
+            self.owner,
+            self.repo,
+            path,
+            ref=ref,
         )
 
     async def list_branches(self) -> list[Branch]:
