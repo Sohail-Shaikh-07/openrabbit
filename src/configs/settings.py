@@ -30,6 +30,7 @@ from configs.schema import (
     ReviewSettings,
     StorageSettings,
     WebhookSettings,
+    WorkspaceDefaultsSettings,
 )
 
 CONFIG_SUBDIR = ".openrabbit"
@@ -66,6 +67,7 @@ class Settings(BaseModel):
     knowledge: KnowledgeSettings = KnowledgeSettings()
     storage: StorageSettings = StorageSettings()
     approvability: ApprovabilitySettings = ApprovabilitySettings()
+    workspace: WorkspaceDefaultsSettings = WorkspaceDefaultsSettings()
     _config_dir: Path | None = PrivateAttr(default=None)
     _workspace_root: Path | None = PrivateAttr(default=None)
 

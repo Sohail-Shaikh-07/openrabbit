@@ -30,6 +30,27 @@ AstLanguage = Literal[
 ]
 AstSymbolKind = Literal["function", "method", "class"]
 DetectionMode = Literal["budget", "balanced", "precise", "ultra"]
+CorrectnessInvocation = Literal["automatic", "manual", "off"]
+CheckRunAgentsInvocation = Literal["automatic_with_files", "always", "manual", "off"]
+MinCommentSeverity = Literal["low", "medium", "high", "critical", "off"]
+PersonalToggleChoice = Literal["repo_default", "on", "off"]
+PersonalCorrectnessChoice = Literal["repo_default", "automatic", "manual", "off"]
+PersonalCheckRunAgentsChoice = Literal[
+    "repo_default",
+    "automatic_with_files",
+    "always",
+    "manual",
+    "off",
+]
+PersonalDetectionModeChoice = Literal["repo_default", "budget", "balanced", "precise", "ultra"]
+PersonalMinSeverityChoice = Literal[
+    "repo_default",
+    "low",
+    "medium",
+    "high",
+    "critical",
+    "off",
+]
 
 
 class AstInstruction(BaseModel):
@@ -99,6 +120,22 @@ class ReviewSettings(BaseModel):
     style: bool = False
     profile: Literal["chill", "assertive"] = "assertive"
     detection_mode: DetectionMode = "balanced"
+    correctness_invocation: CorrectnessInvocation = "automatic"
+    check_run_agents_invocation: CheckRunAgentsInvocation = "automatic_with_files"
+    status_summaries_enabled: bool = True
+    min_comment_severity: MinCommentSeverity = "off"
+    max_automatic_reviews_per_pr: int | None = Field(default=None, ge=1, le=100)
+    max_file_size_kb: int | None = Field(default=None, ge=1, le=102400)
+    review_draft_prs: bool = False
+    auto_merge_fix_prs: bool = False
+    auto_assign_reviewer: bool = False
+    skip_dependabot: bool = True
+    review_cross_repo_prs: bool = False
+    skip_authors: list[str] = Field(default_factory=list)
+    skip_labels: list[str] = Field(default_factory=list)
+    skip_target_branches: list[str] = Field(default_factory=list)
+    always_review_labels: list[str] = Field(default_factory=list)
+    release_ref_patterns: list[str] = Field(default_factory=list)
     max_tokens_per_pr: int | None = Field(default=None, ge=1000, le=2_000_000)
     max_cost_per_pr_usd: float | None = Field(default=None, gt=0.0, le=100.0)
     path_include: list[str] = Field(default_factory=list)
@@ -121,6 +158,26 @@ class ReviewSettings(BaseModel):
     @classmethod
     def _normalise_ignore_patterns(cls, values: list[str]) -> list[str]:
         return [value.rstrip("\r\n") for value in values if value.strip()]
+
+    @field_validator(
+        "skip_authors",
+        "skip_labels",
+        "skip_target_branches",
+        "always_review_labels",
+        "release_ref_patterns",
+    )
+    @classmethod
+    def _normalise_filter_lists(cls, values: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for raw in values:
+            item = raw.strip()
+            if not item:
+                continue
+            if any(ch in item for ch in ("\r", "\n", "\x00")):
+                raise ValueError("filter patterns cannot contain newline or NUL characters")
+            if item not in cleaned:
+                cleaned.append(item)
+        return cleaned
 
 
 class ModelSettings(BaseModel):
@@ -639,6 +696,117 @@ class ApprovabilitySettings(BaseModel):
     conclusion: ApprovabilityConclusion = "neutral"
     min_blocking_severity: ApprovabilityMinSeverity = "medium"
     auto_rerun: bool = True
+
+
+class PersonalAuthorOverrides(BaseModel):
+    """Per-author personal review preferences layered over repository defaults (OP-190)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    correctness: PersonalCorrectnessChoice = "repo_default"
+    check_run_agents: PersonalCheckRunAgentsChoice = "repo_default"
+    detection_mode: PersonalDetectionModeChoice = "repo_default"
+    min_comment_severity: PersonalMinSeverityChoice = "repo_default"
+    review_draft_prs: PersonalToggleChoice = "repo_default"
+    auto_merge_fix_prs: PersonalToggleChoice = "repo_default"
+    summarize_prs_on_github: PersonalToggleChoice = "repo_default"
+
+    @field_validator("correctness", mode="before")
+    @classmethod
+    def _coerce_correctness_choice(cls, value: object) -> object:
+        if isinstance(value, str):
+            lowered = value.strip().lower()
+            if lowered == "always_on":
+                return "automatic"
+            return lowered
+        return value
+
+    @field_validator("check_run_agents", mode="before")
+    @classmethod
+    def _coerce_cra_choice(cls, value: object) -> object:
+        if isinstance(value, str):
+            lowered = value.strip().lower()
+            if lowered == "always_on":
+                return "always"
+            return lowered
+        return value
+
+    @field_validator("detection_mode", "min_comment_severity", mode="before")
+    @classmethod
+    def _coerce_lower_choice(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    @field_validator(
+        "review_draft_prs",
+        "auto_merge_fix_prs",
+        "summarize_prs_on_github",
+        mode="before",
+    )
+    @classmethod
+    def _coerce_toggle_choice(cls, value: object) -> object:
+        if isinstance(value, bool):
+            return "on" if value else "off"
+        if isinstance(value, str):
+            lowered = value.strip().lower()
+            if lowered == "always_on":
+                return "on"
+            return lowered
+        return value
+
+
+class WorkspaceDefaultsSettings(BaseModel):
+    """Organization/workspace-wide default review, policy, and personal settings (OP-190)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    review: ReviewSettings = ReviewSettings()
+    approvability: ApprovabilitySettings = ApprovabilitySettings()
+    policy_repo: str | None = None
+    policy_ref: str | None = None
+    personal_overrides: dict[str, PersonalAuthorOverrides] = Field(default_factory=dict)
+
+    @field_validator("policy_repo")
+    @classmethod
+    def _validate_workspace_policy_repo(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped or stripped.lower() == "none":
+            return None
+        owner, repo = parse_owner_repo(stripped, field_name="workspace.policy_repo")
+        return f"{owner}/{repo}"
+
+    @field_validator("policy_ref")
+    @classmethod
+    def _validate_workspace_policy_ref(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped or stripped.lower() == "none":
+            return None
+        if any(ch in stripped for ch in ("\r", "\n", "\x00")):
+            raise ValueError("workspace.policy_ref cannot contain control characters")
+        return stripped
+
+    @field_validator("personal_overrides")
+    @classmethod
+    def _normalise_personal_override_logins(
+        cls,
+        values: dict[str, PersonalAuthorOverrides],
+    ) -> dict[str, PersonalAuthorOverrides]:
+        normalized: dict[str, PersonalAuthorOverrides] = {}
+        for raw_login, prefs in values.items():
+            login = str(raw_login).strip().lower()
+            if not login or any(ch in login for ch in ("\r", "\n", "\x00", "/")):
+                raise ValueError(f"Invalid GitHub login in personal_overrides: {raw_login!r}")
+            if login in normalized:
+                raise ValueError(
+                    f"Duplicate case-insensitive GitHub login in personal_overrides: {raw_login!r}"
+                )
+            normalized[login] = prefs
+        return normalized
 
 
 class StorageSettings(BaseModel):
