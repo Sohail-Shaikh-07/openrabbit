@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import ValidationError
 
 from github_ import (
+    DEFAULT_OPENRABBIT_BOT_LOGINS,
     EventKind,
     Handler,
     IssueComment,
@@ -125,6 +126,7 @@ class WebhookDispatchRequest:
     pull_request: PullRequestSummary | None = None
     source_comment_id: int | None = None
     installation_id: int | None = None
+    pr_action: str | None = None
     label_name: str | None = None
     installation_event: InstallationWebhookEvent | None = None
     review_comment_event: ReviewCommentWebhookEvent | None = None
@@ -266,6 +268,8 @@ class WebhookEventDispatcher:
             event = PollEvent(
                 kind=request.event_kind,
                 pull_request=request.pull_request,
+                pr_action=request.pr_action,
+                label_name=request.label_name,
             )
             await self._handler(event, self._handle)
             return
@@ -276,6 +280,8 @@ class WebhookEventDispatcher:
         event = PollEvent(
             kind=request.event_kind or "pull_request_updated",
             pull_request=pull_request,
+            pr_action=request.pr_action,
+            label_name=request.label_name,
         )
         await self._handler(event, self._handle)
 
@@ -371,6 +377,17 @@ def _map_pull_request(
 
     label_name: str | None = None
     if action == "labeled":
+        sender = payload.get("sender")
+        sender_login = sender.get("login") if isinstance(sender, dict) else None
+        if (
+            isinstance(sender_login, str)
+            and sender_login.strip().casefold() in DEFAULT_OPENRABBIT_BOT_LOGINS
+        ):
+            return WebhookDispatchPlan(
+                repository=repository,
+                request=None,
+                reason="pull_request_labeled_by_openrabbit_ignored",
+            )
         raw_label = payload.get("label")
         if not isinstance(raw_label, dict):
             raise WebhookPayloadError("Labeled pull request webhook is missing label data.")
@@ -395,6 +412,7 @@ def _map_pull_request(
             event_kind=event_kind,
             pull_request=pull_request,
             installation_id=_optional_installation_id(payload),
+            pr_action=action,
             label_name=label_name,
         ),
         reason="scheduled",

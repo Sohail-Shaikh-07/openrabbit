@@ -34,10 +34,12 @@ EventKind = Literal["pull_request_opened", "pull_request_updated", "commit_pushe
 
 @dataclass(frozen=True)
 class PollEvent:
-    """Something the polling service noticed."""
+    """Something the polling service or webhook dispatcher noticed."""
 
     kind: EventKind
     pull_request: PullRequestSummary
+    pr_action: str | None = None
+    label_name: str | None = None
 
     @property
     def number(self) -> int:
