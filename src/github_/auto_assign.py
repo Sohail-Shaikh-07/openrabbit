@@ -60,6 +60,7 @@ MAX_CODEOWNERS_BYTES = 262_144
 DEFAULT_MAX_AUTO_ASSIGN_REVIEWERS = 2
 MAX_HISTORY_FILES_TO_QUERY = 5
 MAX_HISTORY_CONCURRENCY = 3
+MAX_EMAIL_LOOKUPS = 5
 
 _GITHUB_USER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _GITHUB_TEAM_RE = re.compile(
@@ -68,6 +69,10 @@ _GITHUB_TEAM_RE = re.compile(
 _GITHUB_NOREPLY_EMAIL_RE = re.compile(
     r"^(?:\d+\+)?([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))@users\.noreply\.github\.com$",
     re.IGNORECASE,
+)
+_EMAIL_OWNER_RE = re.compile(
+    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
 )
 
 _WELL_KNOWN_BOT_LOGINS = frozenset(
@@ -139,9 +144,9 @@ class AutoAssignHandleProtocol(Protocol):
 
 @dataclass(frozen=True)
 class CodeOwnerTarget:
-    """One user (``@login``) or team (``@org/slug``) entry on a ``CODEOWNERS`` rule."""
+    """One user (``@login``), team (``@org/slug``), or email entry on a ``CODEOWNERS`` rule."""
 
-    kind: Literal["user", "team"]
+    kind: Literal["user", "team", "email"]
     handle: str
     org: str | None = None
     team_slug: str | None = None
@@ -155,6 +160,7 @@ class CodeOwnersRule:
     raw_pattern: str
     globs: tuple[str, ...]
     owners: tuple[CodeOwnerTarget, ...]
+    is_reset: bool = False
 
 
 @dataclass(frozen=True)
@@ -270,15 +276,32 @@ def _tail_has_unescaped_glob(expr: str) -> bool:
             continue
         if ch == "/":
             has_glob = False
-        elif ch in ("*", "?", "["):
+        elif ch in ("*", "?"):
             has_glob = True
         idx += 1
     return has_glob
 
 
+def _has_unsupported_codeowners_syntax(expr: str) -> bool:
+    """Return ``True`` when ``expr`` contains pattern syntax GitHub ``CODEOWNERS`` skips."""
+    idx = 0
+    length = len(expr)
+    while idx < length:
+        ch = expr[idx]
+        if ch == "\\":
+            if idx + 1 >= length:
+                return True
+            idx += 2
+            continue
+        if ch in ("[", "]", "{", "}"):
+            return True
+        idx += 1
+    return False
+
+
 def _compile_codeowners_pattern(raw_pattern: str) -> tuple[str, ...] | None:
     expr = strip_unescaped_trailing_space(raw_pattern.lstrip(" \t"))
-    if not expr or expr.startswith("!"):
+    if not expr or expr.startswith("!") or _has_unsupported_codeowners_syntax(expr):
         return None
 
     anchored = expr.startswith("/")
@@ -332,9 +355,17 @@ def _compile_codeowners_pattern(raw_pattern: str) -> tuple[str, ...] | None:
 
 
 def _parse_owner_token(token: str) -> CodeOwnerTarget | None:
-    if not token.startswith("@"):
+    cleaned = token.strip()
+    if not cleaned:
         return None
-    body = token[1:].strip()
+    if not cleaned.startswith("@"):
+        noreply_match = _GITHUB_NOREPLY_EMAIL_RE.fullmatch(cleaned)
+        if noreply_match is not None:
+            return CodeOwnerTarget(kind="user", handle=noreply_match.group(1))
+        if _EMAIL_OWNER_RE.fullmatch(cleaned):
+            return CodeOwnerTarget(kind="email", handle=cleaned)
+        return None
+    body = cleaned[1:].strip()
     if not body:
         return None
     team_match = _GITHUB_TEAM_RE.fullmatch(body)
@@ -366,6 +397,17 @@ def parse_codeowners(
         globs = _compile_codeowners_pattern(tokens[0])
         if globs is None:
             continue
+        if len(tokens) == 1:
+            rules.append(
+                CodeOwnersRule(
+                    line_number=idx,
+                    raw_pattern=tokens[0],
+                    globs=globs,
+                    owners=(),
+                    is_reset=True,
+                )
+            )
+            continue
         owners: list[CodeOwnerTarget] = []
         seen_handles: set[tuple[str, str]] = set()
         for owner_tok in tokens[1:]:
@@ -376,12 +418,17 @@ def parse_codeowners(
             if dedup_key not in seen_handles:
                 seen_handles.add(dedup_key)
                 owners.append(parsed)
+        if not owners:
+            # Lines with owner tokens where none are valid GitHub handles or emails
+            # have invalid owner syntax and must not act as ownerless resets.
+            continue
         rules.append(
             CodeOwnersRule(
                 line_number=idx,
                 raw_pattern=tokens[0],
                 globs=globs,
                 owners=tuple(owners),
+                is_reset=False,
             )
         )
     return CodeOwnersFile(source_path=source_path, rules=tuple(rules))
@@ -492,7 +539,7 @@ def select_codeowners_reviewers(
                     continue
                 ident = target.handle
                 s_key = ("user", ident.casefold())
-            else:
+            elif target.kind == "team":
                 if (
                     not target.org
                     or not target.team_slug
@@ -502,6 +549,8 @@ def select_codeowners_reviewers(
                     continue
                 ident = target.team_slug
                 s_key = ("team", ident.casefold())
+            else:
+                continue
 
             prev = scores.get(s_key)
             if prev is None:
@@ -523,6 +572,130 @@ def select_codeowners_reviewers(
         else:
             teams.append(display)
     return (tuple(users), tuple(teams))
+
+
+async def resolve_codeowners_emails(
+    codeowners: CodeOwnersFile,
+    files: Sequence[PullRequestFile],
+    *,
+    handle: AutoAssignHandleProtocol,
+    base_ref: str,
+) -> CodeOwnersFile:
+    """Resolve ``CODEOWNERS`` email targets matching touched ``files`` to GitHub user accounts."""
+    if not files or not codeowners.rules:
+        return codeowners
+
+    email_paths: dict[str, tuple[str, list[str]]] = {}
+    for pr_file in files:
+        candidate_paths = [pr_file.filename]
+        if pr_file.previous_filename and pr_file.previous_filename != pr_file.filename:
+            candidate_paths.append(pr_file.previous_filename)
+        for path in candidate_paths:
+            for target in codeowners.owners_for_path(path):
+                if target.kind != "email":
+                    continue
+                key = target.handle.casefold()
+                entry = email_paths.get(key)
+                if entry is None:
+                    email_paths[key] = (target.handle, [path])
+                elif path not in entry[1] and len(entry[1]) < 2:
+                    entry[1].append(path)
+
+    if not email_paths:
+        return codeowners
+
+    resolved_map: dict[str, str] = {}
+    search_fn = getattr(handle, "search_user_login_by_email", None)
+
+    for email_key, (raw_email, sample_paths) in list(email_paths.items())[:MAX_EMAIL_LOOKUPS]:
+        login: str | None = None
+        if callable(search_fn):
+            try:
+                candidate_login = await search_fn(raw_email)
+                if isinstance(candidate_login, str) and _GITHUB_USER_RE.fullmatch(
+                    candidate_login.strip()
+                ):
+                    login = candidate_login.strip()
+            except (GitHubAPIError, GitHubAuthError):
+                login = None
+
+        if login is None:
+            for sample_path in sample_paths:
+                norm_path = normalize_repository_path(sample_path)
+                if not norm_path or ".." in norm_path.split("/"):
+                    continue
+                try:
+                    commits = await handle.list_repository_commits(
+                        path=norm_path,
+                        sha=base_ref or None,
+                        per_page=15,
+                    )
+                except (GitHubAPIError, GitHubAuthError):
+                    continue
+                for commit in commits:
+                    commit_author = commit.commit.author
+                    raw_commit_email = commit_author.email if commit_author is not None else None
+                    if not raw_commit_email or raw_commit_email.strip().casefold() != email_key:
+                        continue
+                    if commit.author is not None and _GITHUB_USER_RE.fullmatch(
+                        commit.author.login.strip()
+                    ):
+                        login = commit.author.login.strip()
+                        break
+                if login is not None:
+                    break
+
+        if login is not None:
+            resolved_map[email_key] = login
+
+    if not resolved_map:
+        return codeowners
+
+    updated_rules: list[CodeOwnersRule] = []
+    for rule in codeowners.rules:
+        if not any(t.kind == "email" and t.handle.casefold() in resolved_map for t in rule.owners):
+            updated_rules.append(rule)
+            continue
+        new_owners: list[CodeOwnerTarget] = []
+        seen: set[tuple[str, str]] = set()
+        for target in rule.owners:
+            mapped_login = (
+                resolved_map.get(target.handle.casefold()) if target.kind == "email" else None
+            )
+            replacement = (
+                CodeOwnerTarget(kind="user", handle=mapped_login)
+                if mapped_login is not None
+                else target
+            )
+            dedup_key = (replacement.kind, replacement.handle.casefold())
+            if dedup_key not in seen:
+                seen.add(dedup_key)
+                new_owners.append(replacement)
+        updated_rules.append(
+            CodeOwnersRule(
+                line_number=rule.line_number,
+                raw_pattern=rule.raw_pattern,
+                globs=rule.globs,
+                owners=tuple(new_owners),
+                is_reset=rule.is_reset,
+            )
+        )
+    return CodeOwnersFile(source_path=codeowners.source_path, rules=tuple(updated_rules))
+
+
+def _is_covered_only_by_unresolved_email_owners(
+    codeowners: CodeOwnersFile | None,
+    pr_file: PullRequestFile,
+) -> bool:
+    if codeowners is None:
+        return False
+    candidate_paths = [pr_file.filename]
+    if pr_file.previous_filename and pr_file.previous_filename != pr_file.filename:
+        candidate_paths.append(pr_file.previous_filename)
+    collected: list[CodeOwnerTarget] = []
+    for path in candidate_paths:
+        collected.extend(codeowners.owners_for_path(path))
+    return bool(collected) and all(target.kind == "email" for target in collected)
 
 
 def _extract_local_git_noreply_logins(
@@ -822,6 +995,12 @@ async def maybe_auto_assign_reviewers(
     codeowners_path = codeowners.source_path if codeowners is not None else None
 
     if codeowners is not None:
+        codeowners = await resolve_codeowners_emails(
+            codeowners,
+            changed_files,
+            handle=handle,
+            base_ref=base_ref,
+        )
         selected_users, selected_teams = select_codeowners_reviewers(
             codeowners,
             changed_files,
@@ -834,9 +1013,21 @@ async def maybe_auto_assign_reviewers(
             chosen_source = "codeowners"
 
     if not selected_users and not selected_teams:
+        history_files = [
+            pr_file
+            for pr_file in changed_files
+            if not _is_covered_only_by_unresolved_email_owners(codeowners, pr_file)
+        ]
+        if not history_files and codeowners is not None:
+            return AutoAssignResult(
+                status="no_candidates",
+                source="codeowners",
+                codeowners_path=codeowners_path,
+                detail="unresolved_email_owners",
+            )
         selected_users = await rank_commit_history_reviewers(
             handle,
-            changed_files,
+            history_files,
             base_ref=base_ref,
             pr_author_login=pr_author,
             excluded_logins=excluded,
@@ -916,5 +1107,6 @@ __all__ = [
     "maybe_auto_assign_reviewers",
     "parse_codeowners",
     "rank_commit_history_reviewers",
+    "resolve_codeowners_emails",
     "select_codeowners_reviewers",
 ]

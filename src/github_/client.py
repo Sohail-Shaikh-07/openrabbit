@@ -486,6 +486,35 @@ class GitHubClient:
         )
         return _PR_COMMITS.validate_python(pages)
 
+    async def search_user_login_by_email(self, email: str) -> str | None:
+        """Resolve an email address to a unique GitHub username via ``/search/users``."""
+        clean_email = email.strip()
+        if not clean_email or any(ch in clean_email for ch in (" ", "\t", "\r", "\n", '"')):
+            return None
+        try:
+            data = await self._get(
+                "/search/users",
+                params={"q": f"{clean_email} in:email", "per_page": 2},
+            )
+        except _RetryableStatus as exc:
+            raise GitHubAPIError(exc.status_code, "user search unavailable") from exc
+        items = data.get("items", []) if isinstance(data, dict) else []
+        if not isinstance(items, list):
+            raise GitHubAPIError(422, "expected user search items array")
+        logins: list[str] = []
+        seen: set[str] = set()
+        for raw_item in items:
+            if not isinstance(raw_item, dict):
+                continue
+            raw_login = raw_item.get("login")
+            if isinstance(raw_login, str) and raw_login.strip():
+                login = raw_login.strip()
+                key = login.casefold()
+                if key not in seen:
+                    seen.add(key)
+                    logins.append(login)
+        return logins[0] if len(logins) == 1 else None
+
     async def list_repository_commits(
         self,
         owner: str,
@@ -501,7 +530,10 @@ class GitHubClient:
             params["path"] = path.strip().lstrip("/")
         if sha and sha.strip():
             params["sha"] = sha.strip()
-        data = await self._get(f"/repos/{owner}/{repo}/commits", params=params)
+        try:
+            data = await self._get(f"/repos/{owner}/{repo}/commits", params=params)
+        except _RetryableStatus as exc:
+            raise GitHubAPIError(exc.status_code, "repository commits unavailable") from exc
         if not isinstance(data, list):
             raise GitHubAPIError(422, "expected repository commits array")
         return _PR_COMMITS.validate_python(data)
@@ -535,11 +567,14 @@ class GitHubClient:
             payload["reviewers"] = clean_users
         if clean_teams:
             payload["team_reviewers"] = clean_teams
-        data = await self._request(
-            "POST",
-            f"/repos/{owner}/{repo}/pulls/{number}/requested_reviewers",
-            json=payload,
-        )
+        try:
+            data = await self._request(
+                "POST",
+                f"/repos/{owner}/{repo}/pulls/{number}/requested_reviewers",
+                json=payload,
+            )
+        except _RetryableStatus as exc:
+            raise GitHubAPIError(exc.status_code, "request pull reviewers unavailable") from exc
         return PullRequest.model_validate(data)
 
     async def list_pull_reviews(

@@ -139,6 +139,9 @@ class RepositoryHandle:
     async def list_pull_commits(self, number: int) -> list[PullRequestCommit]:
         return await self.client.list_pull_commits(self.owner, self.repo, number)
 
+    async def search_user_login_by_email(self, email: str) -> str | None:
+        return await self.client.search_user_login_by_email(email)
+
     async def list_repository_commits(
         self,
         *,

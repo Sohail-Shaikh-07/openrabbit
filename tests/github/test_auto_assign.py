@@ -116,12 +116,17 @@ def _make_file(
     )
 
 
-def _make_commit(sha: str, login: str | None) -> PullRequestCommit:
+def _make_commit(
+    sha: str,
+    login: str | None,
+    *,
+    email: str = "dev@example.com",
+) -> PullRequestCommit:
     return PullRequestCommit(
         sha=sha,
         commit=CommitInfo(
             message="Update module",
-            author=CommitAuthor(name=login or "Unknown", email="dev@example.com", date=_NOW),
+            author=CommitAuthor(name=login or "Unknown", email=email, date=_NOW),
         ),
         author=User(login=login, id=77) if login else None,
     )
@@ -138,6 +143,7 @@ class _FakeAutoAssignHandle:
         reviews: list[PullRequestReview] | None = None,
         remote_files: dict[str, str | Exception] | None = None,
         commits_by_path: dict[str, list[PullRequestCommit]] | None = None,
+        email_to_login: dict[str, str] | None = None,
         reject_reviewers_422: set[str] | None = None,
     ) -> None:
         self.owner = owner
@@ -148,8 +154,12 @@ class _FakeAutoAssignHandle:
         self.reviews = reviews if reviews is not None else []
         self.remote_files = remote_files or {}
         self.commits_by_path = commits_by_path or {}
+        self.email_to_login = {k.casefold(): v for k, v in (email_to_login or {}).items()}
         self.reject_reviewers_422 = {item.casefold() for item in (reject_reviewers_422 or set())}
         self.requested_calls: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+
+    async def search_user_login_by_email(self, email: str) -> str | None:
+        return self.email_to_login.get(email.strip().casefold())
 
     async def get_pull_request(self, number: int) -> PullRequest:
         assert number == self.pr.number
@@ -208,9 +218,14 @@ def test_parse_codeowners_matches_github_specification() -> None:
     content = "\ufeff" + "\n".join(
         [
             "# Global fallback",
-            "* @global-owner docs@example.com",
+            "* @global-owner",
             "/* @root-only",
             "*.js @js-owner # inline comment",
+            "*.go docs@example.com",
+            "*.py 12345+py-noreply@users.noreply.github.com",
+            "*.rs not_a_valid_owner_token",
+            "/src/[ab].txt @range-unsupported",
+            "/src/{c,d}.txt @brace-unsupported",
             "/build/logs/ @acme/infra-ops",
             "apps/ @apps-owner",
             "docs/* @docs-direct",
@@ -223,14 +238,26 @@ def test_parse_codeowners_matches_github_specification() -> None:
     )
     parsed = parse_codeowners(content)
 
-    assert [t.handle for t in parsed.owners_for_path("src/core/engine.py")] == ["global-owner"]
+    assert [(t.kind, t.handle) for t in parsed.owners_for_path("src/core/engine.rb")] == [
+        ("user", "global-owner")
+    ]
+    assert [(t.kind, t.handle) for t in parsed.owners_for_path("cmd/server.go")] == [
+        ("email", "docs@example.com")
+    ]
+    assert [(t.kind, t.handle) for t in parsed.owners_for_path("src/core/engine.py")] == [
+        ("user", "py-noreply")
+    ]
+    # Malformed owner token and unsupported `[ab]` / `{c,d}` patterns are skipped (not resets!)
+    assert [t.handle for t in parsed.owners_for_path("src/lib.rs")] == ["global-owner"]
+    assert [t.handle for t in parsed.owners_for_path("src/a.txt")] == ["global-owner"]
+    assert [t.handle for t in parsed.owners_for_path("src/c.txt")] == ["global-owner"]
     assert [t.handle for t in parsed.owners_for_path("README.md")] == ["root-only"]
     assert [t.handle for t in parsed.owners_for_path("web/app.js")] == ["js-owner"]
     assert [t.handle for t in parsed.owners_for_path("build/logs/error.log")] == ["acme/infra-ops"]
     assert [t.handle for t in parsed.owners_for_path("nested/build/logs/error.log")] == [
         "global-owner"
     ]
-    assert [t.handle for t in parsed.owners_for_path("services/apps/api.py")] == ["apps-owner"]
+    assert [t.handle for t in parsed.owners_for_path("services/apps/api.rb")] == ["apps-owner"]
     # `apps/` directory-only rule must not match a regular file named `apps`
     assert [t.handle for t in parsed.owners_for_path("services/apps")] == ["global-owner"]
     # `docs/*` matches direct children of `docs/` only, not nested subdirectories
@@ -446,6 +473,11 @@ async def test_github_client_commits_and_request_pull_reviewers_http() -> None:
                     }
                 ],
             )
+        if request.method == "GET" and request.url.path == "/search/users":
+            return httpx.Response(
+                200,
+                json={"total_count": 1, "items": [{"login": "go-owner", "id": 88}]},
+            )
         if request.method == "POST" and request.url.path.endswith("/requested_reviewers"):
             pr_obj = _make_pr(requested_users=["bob"], requested_teams=["core-eng"])
             return httpx.Response(201, json=json.loads(pr_obj.model_dump_json()))
@@ -475,6 +507,7 @@ async def test_github_client_commits_and_request_pull_reviewers_http() -> None:
         )
         assert [u.login for u in updated_pr.requested_reviewers] == ["bob"]
         assert [t.slug for t in updated_pr.requested_teams] == ["core-eng"]
+        assert await handle.search_user_login_by_email("docs@example.com") == "go-owner"
 
     post_calls = [item for item in captured_requests if item[0] == "POST"]
     assert len(post_calls) == 1
@@ -519,6 +552,61 @@ async def test_maybe_auto_assign_reviewers_codeowners_fallback_and_422_retry() -
     assert res_fallback.status == "assigned"
     assert res_fallback.source == "commit_history"
     assert res_fallback.assigned_users == ("diana",)
+
+    # 3. Email CODEOWNERS rule (`*.go docs@example.com`) resolves to GitHub account via search or commits
+    email_search_handle = _FakeAutoAssignHandle(
+        files=[_make_file("cmd/main.go")],
+        remote_files={".github/CODEOWNERS": "* @global-owner\n*.go docs@example.com\n"},
+        email_to_login={"docs@example.com": "go-maintainer"},
+        commits_by_path={"cmd/main.go": [_make_commit("8" * 40, "unrelated-committer")]},
+    )
+    res_email_search = await maybe_auto_assign_reviewers(
+        settings,
+        handle=email_search_handle,
+        pr_number=42,
+    )
+    assert res_email_search.status == "assigned"
+    assert res_email_search.source == "codeowners"
+    assert res_email_search.assigned_users == ("go-maintainer",)
+
+    email_commit_handle = _FakeAutoAssignHandle(
+        files=[_make_file("cmd/main.go")],
+        remote_files={".github/CODEOWNERS": "*.go docs@example.com\n"},
+        commits_by_path={
+            "cmd/main.go": [
+                _make_commit("7" * 40, "unrelated-committer", email="other@example.com"),
+                _make_commit("6" * 40, "go-author-match", email="docs@example.com"),
+            ]
+        },
+    )
+    res_email_commit = await maybe_auto_assign_reviewers(
+        settings,
+        handle=email_commit_handle,
+        pr_number=42,
+    )
+    assert res_email_commit.status == "assigned"
+    assert res_email_commit.source == "codeowners"
+    assert res_email_commit.assigned_users == ("go-author-match",)
+
+    # 4. Unresolvable email CODEOWNERS rule does NOT clear into unrelated commit-history reviewers
+    unresolved_email_handle = _FakeAutoAssignHandle(
+        files=[_make_file("cmd/main.go")],
+        remote_files={".github/CODEOWNERS": "*.go external-list@example.com\n"},
+        commits_by_path={
+            "cmd/main.go": [
+                _make_commit("5" * 40, "unrelated-committer", email="other@example.com"),
+            ]
+        },
+    )
+    res_unresolved = await maybe_auto_assign_reviewers(
+        settings,
+        handle=unresolved_email_handle,
+        pr_number=42,
+    )
+    assert res_unresolved.status == "no_candidates"
+    assert res_unresolved.source == "codeowners"
+    assert res_unresolved.detail == "unresolved_email_owners"
+    assert unresolved_email_handle.requested_calls == []
 
 
 @pytest.mark.asyncio

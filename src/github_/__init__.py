@@ -28,6 +28,7 @@ from github_.auto_assign import (
     maybe_auto_assign_reviewers,
     parse_codeowners,
     rank_commit_history_reviewers,
+    resolve_codeowners_emails,
     select_codeowners_reviewers,
 )
 from github_.check_runs import (
@@ -358,6 +359,7 @@ __all__ = [
     "rank_commit_history_reviewers",
     "render_manifest_registration_page",
     "render_walkthrough_v2_sections",
+    "resolve_codeowners_emails",
     "resolve_inline_thread_context",
     "safe_inline_repo_path",
     "select_codeowners_reviewers",
