@@ -38,6 +38,7 @@ from github_ import (
     PullRequestCommand,
     RepositoryHandle,
     build_contextual_thread_question,
+    maybe_auto_assign_reviewers,
     parse_openrabbit_command,
 )
 from memory.store import SQLitePullRequestMemory
@@ -240,6 +241,29 @@ def build_review_handler(
 
         if await _should_skip_for_changed_files(effective_settings, event=event, handle=handle):
             return
+
+        if (
+            effective_settings.review.auto_assign_reviewer
+            and event.kind == "pull_request_opened"
+            and event.pr_action in {None, "opened", "ready_for_review"}
+        ):
+            try:
+                await maybe_auto_assign_reviewers(
+                    effective_settings,
+                    handle=handle,
+                    pr_number=event.number,
+                    pull_request=event.pull_request,
+                    event_kind=event.kind,
+                    pr_action=event.pr_action,
+                )
+            except Exception as exc:
+                _log.warning(
+                    "start.auto_assign_failed",
+                    repo=handle.full_name,
+                    pr=event.number,
+                    error=str(exc),
+                    error_type=type(exc).__name__,
+                )
 
         review_started_at[event.number] = time.monotonic()
         _log.info(

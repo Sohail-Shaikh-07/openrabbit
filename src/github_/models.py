@@ -50,6 +50,14 @@ class User(_APIObject):
     id: int
 
 
+class Team(_APIObject):
+    """A GitHub organization team summary on ``PullRequest.requested_teams``."""
+
+    slug: str
+    name: str | None = None
+    id: int | None = None
+
+
 class Repository(_APIObject):
     """A GitHub repository, narrowed to identifying fields."""
 
@@ -190,6 +198,8 @@ class PullRequestSummary(_APIObject):
     merged_at: datetime | None = None
     html_url: str | None = None
     labels: list[Label] = Field(default_factory=list)
+    requested_reviewers: list[User] = Field(default_factory=list)
+    requested_teams: list[Team] = Field(default_factory=list)
 
 
 class PullRequest(PullRequestSummary):
@@ -231,10 +241,11 @@ class CommitInfo(_APIObject):
 
 
 class PullRequestCommit(_APIObject):
-    """A commit on a pull request."""
+    """A commit on a pull request or repository branch."""
 
     sha: str
     commit: CommitInfo
+    author: User | None = None
 
 
 class ReviewComment(_APIObject):
