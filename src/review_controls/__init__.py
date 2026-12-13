@@ -6,7 +6,7 @@ import asyncio
 import fnmatch
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any, Protocol
 
 from configs.schema import AstInstruction, PathInstruction, ReviewSettings
@@ -110,6 +110,7 @@ def apply_review_controls(
     *,
     source_warnings: list[ReviewControlWarning] | None = None,
     measured_sizes: Mapping[str, int] | None = None,
+    enforce_budget_limits: bool = True,
 ) -> ReviewControlResult:
     """Return a PR payload filtered according to configured review controls."""
     files = getattr(pr_payload, "files", None)
@@ -135,17 +136,19 @@ def apply_review_controls(
             skipped.append(SkippedPath(path=path, reason=reason))
             continue
 
-        changed_lines = _changed_line_count(file_)
-        if changed_lines_used + changed_lines > settings.max_changed_lines:
-            skipped.append(SkippedPath(path=path, reason="max_changed_lines"))
-            continue
+        if enforce_budget_limits:
+            changed_lines = _changed_line_count(file_)
+            if changed_lines_used + changed_lines > settings.max_changed_lines:
+                skipped.append(SkippedPath(path=path, reason="max_changed_lines"))
+                continue
 
-        if len(kept) >= settings.max_files:
-            skipped.append(SkippedPath(path=path, reason="max_files"))
-            continue
+            if len(kept) >= settings.max_files:
+                skipped.append(SkippedPath(path=path, reason="max_files"))
+                continue
+
+            changed_lines_used += changed_lines
 
         kept.append(file_)
-        changed_lines_used += changed_lines
 
     instructions = _matching_instructions(kept, settings.path_instructions)
     ast_matches, parser_warnings, unsupported_paths = _ast_control_metadata(
@@ -178,11 +181,19 @@ async def prepare_review_controls(
     source_loader: SourceLoader | None,
 ) -> ReviewControlResult:
     """Load eligible PR-head sources, enforce ``max_file_size_kb``, and prepare AST metadata."""
-    initial = apply_review_controls(pr_payload, settings)
     if (
         not settings.ast_instructions and settings.max_file_size_kb is None
     ) or source_loader is None:
-        return initial
+        return apply_review_controls(pr_payload, settings)
+
+    # Defer `max_files` / `max_changed_lines` until Pass 2 when `max_file_size_kb` is active so
+    # oversized files excluded after head-size measurement never consume budget slots.
+    defer_budgets = settings.max_file_size_kb is not None
+    initial = apply_review_controls(
+        pr_payload,
+        settings,
+        enforce_budget_limits=not defer_budgets,
+    )
 
     semaphore = asyncio.Semaphore(MAX_AST_SOURCE_CONCURRENCY)
     files = await asyncio.gather(
@@ -209,6 +220,7 @@ async def prepare_review_controls(
         settings,
         source_warnings=[item.warning for item in files if item.warning is not None],
         measured_sizes=measured_sizes,
+        enforce_budget_limits=True,
     )
     combined_skipped = [*initial.skipped_paths, *enriched_result.skipped_paths]
     effective_instructions = getattr(
@@ -257,6 +269,14 @@ def _authoritative_file_size_bytes(file_: Any) -> int | None:
     return None
 
 
+def _with_source_warning(file_: Any, reason: str) -> Any:
+    if is_dataclass(file_) and not isinstance(file_, type):
+        field_names = {f.name for f in fields(file_)}
+        if "source_warning" in field_names:
+            return replace(file_, source_warning=reason)
+    return file_
+
+
 async def _load_ast_source(
     file_: Any,
     *,
@@ -288,6 +308,15 @@ async def _load_ast_source(
     if not needs_ast and not needs_size:
         return _LoadedAstSource(file_, measured_size_bytes=known_size)
 
+    if needs_ast and known_size is not None and known_size > MAX_AST_SOURCE_BYTES:
+        reason = "exceeds_ast_source_limit"
+        warning = ReviewControlWarning(path=path, reason=reason)
+        return _LoadedAstSource(
+            _with_source_warning(file_, reason),
+            warning=warning,
+            measured_size_bytes=known_size,
+        )
+
     fetch_limit = (
         size_cap_bytes if (needs_size and size_cap_bytes is not None) else MAX_AST_SOURCE_BYTES
     )
@@ -295,20 +324,38 @@ async def _load_ast_source(
         async with semaphore:
             source = await source_loader(path, head_sha, max_bytes=fetch_limit)
     except Exception as exc:
-        msg_lower = str(exc).lower()
-        if size_cap_bytes is not None and "exceeds" in msg_lower:
+        actual_exc_size = getattr(exc, "actual_size", None)
+        if (
+            isinstance(actual_exc_size, int)
+            and not isinstance(actual_exc_size, bool)
+            and actual_exc_size >= 0
+        ):
+            if size_cap_bytes is not None and actual_exc_size > size_cap_bytes:
+                return _LoadedAstSource(file_, measured_size_bytes=actual_exc_size)
+            if not needs_ast:
+                return _LoadedAstSource(file_, measured_size_bytes=actual_exc_size)
+            reason = type(exc).__name__
+            logger.warning("AST source unavailable for %s (%s)", path, reason)
+            return _LoadedAstSource(
+                _with_source_warning(file_, reason),
+                warning=ReviewControlWarning(path=path, reason=reason),
+                measured_size_bytes=actual_exc_size,
+            )
+
+        if (
+            bool(getattr(exc, "exceeded_max_bytes", False))
+            and needs_size
+            and size_cap_bytes is not None
+            and fetch_limit == size_cap_bytes
+        ):
             return _LoadedAstSource(file_, measured_size_bytes=size_cap_bytes + 1)
-        if size_cap_bytes is not None and not needs_ast and "not base64 encoded" in msg_lower:
-            # GitHub checked `item.size > max_bytes` before `item.encoding != "base64"`.
-            return _LoadedAstSource(file_, measured_size_bytes=size_cap_bytes)
-        if not needs_ast:
-            return _LoadedAstSource(file_)
+
         reason = type(exc).__name__
-        logger.warning("AST source unavailable for %s (%s)", path, reason)
-        warning = ReviewControlWarning(path=path, reason=reason)
+        logger.warning("Source metadata unavailable for %s (%s)", path, reason)
         return _LoadedAstSource(
-            replace(file_, source_warning=reason),
-            warning=warning,
+            _with_source_warning(file_, reason),
+            warning=ReviewControlWarning(path=path, reason=reason),
+            measured_size_bytes=known_size,
         )
 
     actual_bytes = len(source.encode("utf-8"))
@@ -320,7 +367,7 @@ async def _load_ast_source(
         reason = "exceeds_ast_source_limit"
         warning = ReviewControlWarning(path=path, reason=reason)
         return _LoadedAstSource(
-            replace(file_, source_warning=reason),
+            _with_source_warning(file_, reason),
             warning=warning,
             measured_size_bytes=actual_bytes,
         )

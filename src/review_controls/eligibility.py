@@ -209,6 +209,20 @@ def evaluate_pr_review_eligibility(
     # `always_review_labels` acts as an ad-hoc trigger UNLESS overridden by `skip_authors`.
     effective_always_review = has_always_label and not is_skipped_author
 
+    # Max Automatic Reviews cap: `manual_mention`, `check_run_rerequest`,
+    # `ready_for_review`, and ad-hoc `always_review_label` triggers are exempt.
+    is_cap_exempt = trigger in {
+        "manual_mention",
+        "check_run_rerequest",
+        "ready_for_review",
+        "always_review_label",
+    }
+    cap_exhausted = (
+        not is_cap_exempt
+        and settings.max_automatic_reviews_per_pr is not None
+        and automatic_reviews_completed >= settings.max_automatic_reviews_per_pr
+    )
+
     def _evaluate_feature(
         *,
         invocation: str,
@@ -241,19 +255,7 @@ def evaluate_pr_review_eligibility(
         ):
             return (False, "draft_pull_request")
 
-        # Max Automatic Reviews cap: `manual_mention`, `check_run_rerequest`,
-        # `ready_for_review`, and ad-hoc `always_review_label` triggers are exempt.
-        is_cap_exempt = trigger in {
-            "manual_mention",
-            "check_run_rerequest",
-            "ready_for_review",
-            "always_review_label",
-        }
-        if (
-            not is_cap_exempt
-            and settings.max_automatic_reviews_per_pr is not None
-            and automatic_reviews_completed >= settings.max_automatic_reviews_per_pr
-        ):
+        if cap_exhausted:
             return (False, "max_automatic_reviews_reached")
 
         return (True, "eligible")
@@ -268,18 +270,16 @@ def evaluate_pr_review_eligibility(
     )
 
     # Individual Check Run Agents with their own author/label/target/draft frontmatter
-    # can override repo-level author/label/target/draft filters when the CRA suite itself
-    # isn't hard-disabled by `off`, `no_check_run_agent_files`, `manual_invocation_only`,
-    # `max_automatic_reviews_reached`, `cross_repo_pr_disabled`, or `pull_request_not_open`.
-    per_agent_overridable_reasons = {
-        "eligible",
-        "skipped_by_author",
-        "skipped_by_label",
-        "skipped_dependabot",
-        "skipped_by_target_branch",
-        "draft_pull_request",
-    }
-    allow_per_agent_override = cra_reason in per_agent_overridable_reasons
+    # can override repo-level author/label/target/draft filters ONLY when every hard
+    # suite-level gate (invocation mode, CRA files presence, and automatic review cap) allows it.
+    cra_inv = settings.check_run_agents_invocation
+    hard_cra_suite_blocked = (
+        cra_inv == "off"
+        or (cra_inv == "automatic_with_files" and not has_check_run_agent_files)
+        or (cra_inv == "manual" and not (is_manual or effective_always_review))
+        or cap_exhausted
+    )
+    allow_per_agent_override = not hard_cra_suite_blocked
     counts_toward_cap = (corr_ok or cra_ok) and trigger == "automatic"
 
     return PREligibilityDecision(

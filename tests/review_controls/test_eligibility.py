@@ -476,9 +476,10 @@ async def test_max_file_size_kb_handles_deletions_and_pass_two_ast_source() -> N
         ("src/tiny_patch_huge_file.py", "max_file_size_kb"),
     }
 
-    # Even with NO `ast_instructions` and non-AST files (`.json`), `prepare_review_controls`
-    # queries head size via `source_loader` and skips multi-MB existing files with small diffs
-    no_ast_settings = ReviewSettings(max_file_size_kb=50)
+    # Even with NO `ast_instructions`, non-AST files (`.json`), and `max_files=1`,
+    # an oversized file (`data/huge.json`) excluded after head-size measurement must NOT
+    # consume the `max_files=1` budget slot ahead of `data/small.json`.
+    no_ast_settings = ReviewSettings(max_file_size_kb=50, max_files=1)
     multi_mb_payload = _StubPayload(
         pull_request=_pr(),
         head_sha="sha456",
@@ -491,10 +492,10 @@ async def test_max_file_size_kb_handles_deletions_and_pass_two_ast_source() -> N
     async def _github_like_loader(path: str, ref: str, *, max_bytes: int) -> str:
         _ = ref
         if path == "data/huge.json":
-            from github_.client import GitHubAPIError
+            from github_.client import GitHubFileTooLargeError
 
             assert max_bytes == 50 * 1024
-            raise GitHubAPIError(422, "repository file exceeds AST source limit")
+            raise GitHubFileTooLargeError(actual_size=5 * 1024 * 1024, max_bytes=max_bytes)
         return '{"ok": true}\n'
 
     no_ast_res = await prepare_review_controls(
@@ -506,6 +507,37 @@ async def test_max_file_size_kb_handles_deletions_and_pass_two_ast_source() -> N
     assert [(s.path, s.reason) for s in no_ast_res.skipped_paths] == [
         ("data/huge.json", "max_file_size_kb")
     ]
+
+    # Unexpected network/loader errors during size check emit a ReviewControlWarning
+    async def _broken_loader(path: str, ref: str, *, max_bytes: int) -> str:
+        _ = path, ref, max_bytes
+        raise RuntimeError("transient network failure")
+
+    warned_res = await prepare_review_controls(
+        _StubPayload(
+            pull_request=_pr(),
+            head_sha="sha789",
+            files=[_StubFile(path="data/small.json", patch='+"ok": true\n')],
+        ),
+        ReviewSettings(max_file_size_kb=50),
+        source_loader=_broken_loader,
+    )
+    assert [(w.path, w.reason) for w in warned_res.warnings] == [
+        ("data/small.json", "RuntimeError")
+    ]
+
+    # Hard suite gates (`max_automatic_reviews_per_pr`) prevent `allow_per_agent_filter_override`
+    # even when an overridable filter (`skip_labels`) also matched
+    exhausted_cap_with_wip = evaluate_pr_review_eligibility(
+        _pr(labels=["wip"]),
+        ReviewSettings(
+            check_run_agents_invocation="always",
+            skip_labels=["wip"],
+            max_automatic_reviews_per_pr=1,
+        ),
+        automatic_reviews_completed=1,
+    )
+    assert exhausted_cap_with_wip.allow_per_agent_filter_override is False
 
 
 @pytest.mark.asyncio

@@ -78,6 +78,25 @@ class GitHubAPIError(RuntimeError):
         super().__init__(f"GitHub API error {status_code}: {message}")
 
 
+class GitHubFileTooLargeError(GitHubAPIError):
+    """Raised when a repository file exceeds the caller's ``max_bytes`` limit."""
+
+    exceeded_max_bytes = True
+
+    def __init__(self, *, actual_size: int, max_bytes: int) -> None:
+        self.actual_size = actual_size
+        self.max_bytes = max_bytes
+        super().__init__(422, "repository file exceeds AST source limit")
+
+
+class GitHubContentNotBase64Error(GitHubAPIError):
+    """Raised when GitHub omits base64 file content (e.g. files larger than 1 MiB)."""
+
+    def __init__(self, *, actual_size: int) -> None:
+        self.actual_size = actual_size
+        super().__init__(422, "repository file content is not base64 encoded")
+
+
 class _RetryableStatus(Exception):
     """Internal sentinel used to drive tenacity retries on retryable status codes."""
 
@@ -278,9 +297,9 @@ class GitHubClient:
         if item.type != "file":
             raise GitHubAPIError(422, "repository content is not a file")
         if item.size > max_bytes:
-            raise GitHubAPIError(422, "repository file exceeds AST source limit")
+            raise GitHubFileTooLargeError(actual_size=item.size, max_bytes=max_bytes)
         if item.encoding != "base64" or item.content is None:
-            raise GitHubAPIError(422, "repository file content is not base64 encoded")
+            raise GitHubContentNotBase64Error(actual_size=item.size)
         try:
             decoded = base64.b64decode(
                 item.content.translate(_BASE64_ASCII_WHITESPACE),
@@ -289,7 +308,7 @@ class GitHubClient:
         except (ValueError, binascii.Error) as exc:
             raise GitHubAPIError(422, "repository file content is invalid base64") from exc
         if len(decoded) > max_bytes:
-            raise GitHubAPIError(422, "repository file exceeds AST source limit")
+            raise GitHubFileTooLargeError(actual_size=len(decoded), max_bytes=max_bytes)
         return decoded.decode("utf-8", errors="replace")
 
     async def list_directory_contents(
