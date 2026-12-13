@@ -47,6 +47,11 @@ from review_controls.approvability_runner import (
     FileApprovabilityStateStore,
     ReviewThreadEventLike,
 )
+from review_controls.eligibility import evaluate_pr_review_eligibility
+from review_controls.magic_labels import (
+    apply_magic_label_to_settings,
+    resolve_magic_and_always_review_labels,
+)
 
 _log = get_logger(__name__)
 
@@ -141,27 +146,61 @@ def build_review_handler(
 
     async def _handler(event: PollEvent, handle: RepositoryHandle) -> None:
         await _log_handler(event, handle)
+        label_resolution = resolve_magic_and_always_review_labels(
+            event.pull_request,
+            settings.review,
+            added_label=event.label_name if event.pr_action == "labeled" else None,
+        )
+        effective_settings = apply_magic_label_to_settings(settings, label_resolution)
+        is_label_trigger = False
+
         if event.kind == "pull_request_updated":
-            handled = await _handle_pr_commands(
-                settings,
-                event=event,
-                handle=handle,
-                env=env,
-                command_store=commands,
-                review_runner=review,
-                improve_runner=improve,
-                ask_runner=ask,
-                describe_runner=describe,
-                issue_comment_publisher=issue_comment_publisher,
-            )
-            if not handled:
-                _log.info(
-                    "start.review_skipped",
-                    repo=handle.full_name,
-                    pr=event.number,
-                    reason="head_sha_unchanged",
+            if event.pr_action == "labeled":
+                if not label_resolution.triggered_by_added_label:
+                    _log.info(
+                        "start.review_skipped",
+                        repo=handle.full_name,
+                        pr=event.number,
+                        reason="non_trigger_label",
+                        label=event.label_name,
+                    )
+                    return
+                eligibility = evaluate_pr_review_eligibility(
+                    event.pull_request,
+                    effective_settings.review,
+                    trigger="always_review_label",
                 )
-            return
+                if not eligibility.correctness_eligible:
+                    _log.info(
+                        "start.review_skipped",
+                        repo=handle.full_name,
+                        pr=event.number,
+                        reason=eligibility.correctness_reason,
+                        label=event.label_name,
+                    )
+                    return
+                is_label_trigger = True
+            else:
+                handled = await _handle_pr_commands(
+                    effective_settings,
+                    event=event,
+                    handle=handle,
+                    env=env,
+                    command_store=commands,
+                    review_runner=review,
+                    improve_runner=improve,
+                    ask_runner=ask,
+                    describe_runner=describe,
+                    issue_comment_publisher=issue_comment_publisher,
+                )
+                if not handled:
+                    _log.info(
+                        "start.review_skipped",
+                        repo=handle.full_name,
+                        pr=event.number,
+                        reason="head_sha_unchanged",
+                    )
+                return
 
         state = commands.load()
         if state.is_ignored(event.number):
@@ -182,23 +221,24 @@ def build_review_handler(
             )
             return
 
-        cooldown_remaining = _cooldown_remaining(
-            event.number,
-            review_started_at=review_started_at,
-            now=time.monotonic(),
-            cooldown_seconds=settings.polling.review_cooldown_seconds,
-        )
-        if cooldown_remaining > 0:
-            _log.info(
-                "start.review_skipped",
-                repo=handle.full_name,
-                pr=event.number,
-                reason="review_cooldown",
-                cooldown_remaining_seconds=round(cooldown_remaining, 3),
+        if not is_label_trigger:
+            cooldown_remaining = _cooldown_remaining(
+                event.number,
+                review_started_at=review_started_at,
+                now=time.monotonic(),
+                cooldown_seconds=effective_settings.polling.review_cooldown_seconds,
             )
-            return
+            if cooldown_remaining > 0:
+                _log.info(
+                    "start.review_skipped",
+                    repo=handle.full_name,
+                    pr=event.number,
+                    reason="review_cooldown",
+                    cooldown_remaining_seconds=round(cooldown_remaining, 3),
+                )
+                return
 
-        if await _should_skip_for_changed_files(settings, event=event, handle=handle):
+        if await _should_skip_for_changed_files(effective_settings, event=event, handle=handle):
             return
 
         review_started_at[event.number] = time.monotonic()
@@ -208,10 +248,12 @@ def build_review_handler(
             pr=event.number,
             event_kind=event.kind,
             head_sha=event.pull_request.head.sha,
+            detection_mode=effective_settings.review.detection_mode,
+            trigger_label=event.label_name if is_label_trigger else None,
         )
         try:
             summary = await review(
-                settings,
+                effective_settings,
                 number=event.number,
                 repo=handle.full_name,
                 env=env,
