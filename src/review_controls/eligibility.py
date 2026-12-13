@@ -67,6 +67,27 @@ class PREligibilityDecision:
         return self.correctness_eligible or self.check_run_agents_eligible
 
 
+def _extract_ref_repo_identity(ref: Any) -> tuple[int | None, str | None, bool]:
+    repo_id = getattr(ref, "repo_id", None)
+    repo_full = getattr(ref, "repo_full_name", None)
+    repo_deleted = bool(getattr(ref, "repo_was_deleted", False))
+
+    nested_repo = getattr(ref, "repo", None)
+    if nested_repo is not None:
+        if repo_id is None:
+            raw_id = getattr(nested_repo, "id", None)
+            if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+                repo_id = raw_id
+        if not repo_full:
+            raw_full = getattr(nested_repo, "full_name", None)
+            if isinstance(raw_full, str) and raw_full.strip():
+                repo_full = raw_full.strip()
+
+    cleaned_full = repo_full.strip() if isinstance(repo_full, str) and repo_full.strip() else None
+    valid_id = repo_id if isinstance(repo_id, int) and not isinstance(repo_id, bool) else None
+    return (valid_id, cleaned_full, repo_deleted)
+
+
 def is_cross_repo_pull_request(pull_request: Any) -> bool:
     """Return ``True`` when ``pull_request`` originates from a fork or external repository.
 
@@ -78,23 +99,20 @@ def is_cross_repo_pull_request(pull_request: Any) -> bool:
     if head is None or base is None:
         return False
 
-    head_repo = getattr(head, "repo", None)
-    base_repo = getattr(base, "repo", None)
-    if head_repo is not None and base_repo is not None:
-        head_id = getattr(head_repo, "id", None)
-        base_id = getattr(base_repo, "id", None)
-        if isinstance(head_id, int) and isinstance(base_id, int) and head_id != base_id:
-            return True
-        head_full = str(getattr(head_repo, "full_name", "") or "").strip().casefold()
-        base_full = str(getattr(base_repo, "full_name", "") or "").strip().casefold()
-        if head_full and base_full:
-            return head_full != base_full
+    head_id, head_full, head_deleted = _extract_ref_repo_identity(head)
+    base_id, base_full, _ = _extract_ref_repo_identity(base)
+    base_has_repo = base_id is not None or base_full is not None
+    head_has_repo = head_id is not None or head_full is not None
+
+    if head_id is not None and base_id is not None and head_id != base_id:
+        return True
+    if head_full is not None and base_full is not None:
+        return head_full.casefold() != base_full.casefold()
 
     # Deleted fork repository: `base.repo` is populated while `head.repo` is `None`.
-    if base_repo is not None and head_repo is None:
+    if base_has_repo and (head_deleted or not head_has_repo):
         return True
-    if head_repo is not None and base_repo is None:
-        head_full = str(getattr(head_repo, "full_name", "") or "").strip()
+    if head_full is not None and not base_has_repo:
         base_label = str(getattr(base, "label", "") or "").strip()
         if "/" in head_full and ":" in base_label:
             return head_full.split("/", 1)[0].casefold() != base_label.split(":", 1)[0].casefold()

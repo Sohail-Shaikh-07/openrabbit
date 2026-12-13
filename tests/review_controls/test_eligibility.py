@@ -71,24 +71,28 @@ def _pr(
         _repo(1, "acme/openrabbit") if (use_default_repos and head_repo is None) else head_repo
     )
     now = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
+    head_dict: dict[str, object] = {
+        "ref": head_ref,
+        "sha": head_sha,
+        "label": head_label or f"acme:{head_ref}",
+    }
+    if use_default_repos or head_repo is not None or base_repo is not None:
+        head_dict["repo"] = resolved_head_repo
+    base_dict: dict[str, object] = {
+        "ref": base_ref,
+        "sha": "0000000",
+        "label": base_label or f"acme:{base_ref}",
+    }
+    if resolved_base_repo is not None:
+        base_dict["repo"] = resolved_base_repo
     return PullRequestSummary(
         number=number,
         title="Add feature",
         state="open" if state == "open" else "closed",
         draft=draft,
         user=User(login=author, id=10),
-        head=PullRequestRef(
-            ref=head_ref,
-            sha=head_sha,
-            label=head_label or f"acme:{head_ref}",
-            repo=resolved_head_repo,
-        ),
-        base=PullRequestRef(
-            ref=base_ref,
-            sha="0000000",
-            label=base_label or f"acme:{base_ref}",
-            repo=resolved_base_repo,
-        ),
+        head=PullRequestRef.model_validate(head_dict),
+        base=PullRequestRef.model_validate(base_dict),
         created_at=now,
         updated_at=now,
         labels=[Label(name=name) for name in (labels or [])],
@@ -171,6 +175,35 @@ def test_cross_repo_and_deleted_fork_detection_fails_closed() -> None:
     assert blocked.correctness_eligible is False
     assert blocked.correctness_reason == "cross_repo_pr_disabled"
     assert blocked.check_run_agents_eligible is False
+
+    # Partial webhook repo payloads (missing id/name/default_branch) validate cleanly
+    webhook_pr = PullRequestSummary.model_validate(
+        {
+            "number": 55,
+            "title": "Webhook PR",
+            "state": "open",
+            "draft": False,
+            "user": {"login": "alice", "id": 1},
+            "head": {
+                "ref": "feat",
+                "sha": "1111111",
+                "label": "forker:feat",
+                "repo": {"full_name": "forker/r", "private": True},
+            },
+            "base": {
+                "ref": "main",
+                "sha": "2222222",
+                "label": "o:main",
+                "repo": {"full_name": "o/r", "private": True},
+            },
+            "created_at": "2026-12-12T12:00:00Z",
+            "updated_at": "2026-12-12T12:00:00Z",
+        }
+    )
+    assert is_cross_repo_pull_request(webhook_pr) is True
+    # Private fork metadata is never serialized into `model_dump()`
+    assert "repo" not in webhook_pr.head.model_dump()
+    assert "repo" not in webhook_pr.base.model_dump()
 
     allowed = evaluate_pr_review_eligibility(
         fork_pr,
@@ -442,6 +475,37 @@ async def test_max_file_size_kb_handles_deletions_and_pass_two_ast_source() -> N
         ("src/added_big.py", "max_file_size_kb"),
         ("src/tiny_patch_huge_file.py", "max_file_size_kb"),
     }
+
+    # Even with NO `ast_instructions` and non-AST files (`.json`), `prepare_review_controls`
+    # queries head size via `source_loader` and skips multi-MB existing files with small diffs
+    no_ast_settings = ReviewSettings(max_file_size_kb=50)
+    multi_mb_payload = _StubPayload(
+        pull_request=_pr(),
+        head_sha="sha456",
+        files=[
+            _StubFile(path="data/huge.json", patch='+"k": 1\n'),
+            _StubFile(path="data/small.json", patch='+"ok": true\n'),
+        ],
+    )
+
+    async def _github_like_loader(path: str, ref: str, *, max_bytes: int) -> str:
+        _ = ref
+        if path == "data/huge.json":
+            from github_.client import GitHubAPIError
+
+            assert max_bytes == 50 * 1024
+            raise GitHubAPIError(422, "repository file exceeds AST source limit")
+        return '{"ok": true}\n'
+
+    no_ast_res = await prepare_review_controls(
+        multi_mb_payload,
+        no_ast_settings,
+        source_loader=_github_like_loader,
+    )
+    assert [f.path for f in no_ast_res.filtered_payload.files] == ["data/small.json"]
+    assert [(s.path, s.reason) for s in no_ast_res.skipped_paths] == [
+        ("data/huge.json", "max_file_size_kb")
+    ]
 
 
 @pytest.mark.asyncio

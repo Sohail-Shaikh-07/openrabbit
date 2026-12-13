@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
@@ -100,6 +101,7 @@ class ReviewControlResult:
 class _LoadedAstSource:
     file: Any
     warning: ReviewControlWarning | None = None
+    measured_size_bytes: int | None = None
 
 
 def apply_review_controls(
@@ -107,6 +109,7 @@ def apply_review_controls(
     settings: ReviewSettings,
     *,
     source_warnings: list[ReviewControlWarning] | None = None,
+    measured_sizes: Mapping[str, int] | None = None,
 ) -> ReviewControlResult:
     """Return a PR payload filtered according to configured review controls."""
     files = getattr(pr_payload, "files", None)
@@ -126,7 +129,8 @@ def apply_review_controls(
 
     for file_ in files:
         path = _file_path(file_)
-        reason = _skip_reason(path, settings, file_=file_)
+        measured = measured_sizes.get(path) if measured_sizes is not None else None
+        reason = _skip_reason(path, settings, file_=file_, measured_size_bytes=measured)
         if reason is not None:
             skipped.append(SkippedPath(path=path, reason=reason))
             continue
@@ -173,9 +177,11 @@ async def prepare_review_controls(
     *,
     source_loader: SourceLoader | None,
 ) -> ReviewControlResult:
-    """Load eligible PR-head sources and prepare AST-scoped review metadata."""
+    """Load eligible PR-head sources, enforce ``max_file_size_kb``, and prepare AST metadata."""
     initial = apply_review_controls(pr_payload, settings)
-    if not settings.ast_instructions or source_loader is None:
+    if (
+        not settings.ast_instructions and settings.max_file_size_kb is None
+    ) or source_loader is None:
         return initial
 
     semaphore = asyncio.Semaphore(MAX_AST_SOURCE_CONCURRENCY)
@@ -185,17 +191,24 @@ async def prepare_review_controls(
                 file_,
                 head_sha=str(getattr(initial.filtered_payload, "head_sha", "")),
                 rules=settings.ast_instructions,
+                max_file_size_kb=settings.max_file_size_kb,
                 source_loader=source_loader,
                 semaphore=semaphore,
             )
             for file_ in initial.filtered_payload.files
         ]
     )
+    measured_sizes = {
+        _file_path(item.file): item.measured_size_bytes
+        for item in files
+        if item.measured_size_bytes is not None
+    }
     enriched = _payload_with_files(initial.filtered_payload, [item.file for item in files])
     enriched_result = apply_review_controls(
         enriched,
         settings,
         source_warnings=[item.warning for item in files if item.warning is not None],
+        measured_sizes=measured_sizes,
     )
     combined_skipped = [*initial.skipped_paths, *enriched_result.skipped_paths]
     effective_instructions = getattr(
@@ -220,30 +233,76 @@ async def prepare_review_controls(
     )
 
 
+def _file_status(file_: Any) -> str:
+    raw = getattr(file_, "status", None)
+    if raw is None:
+        api_file = getattr(file_, "file", None)
+        raw = getattr(api_file, "status", None) if api_file is not None else None
+    return str(raw or "").strip().lower()
+
+
+def _authoritative_file_size_bytes(file_: Any) -> int | None:
+    if _file_status(file_) == "removed":
+        return 0
+    for attr_owner in (file_, getattr(file_, "file", None)):
+        if attr_owner is None:
+            continue
+        for attr_name in ("size_bytes", "size"):
+            raw_size = getattr(attr_owner, attr_name, None)
+            if isinstance(raw_size, int) and not isinstance(raw_size, bool) and raw_size >= 0:
+                return raw_size
+    source_text = getattr(file_, "source_text", None)
+    if isinstance(source_text, str):
+        return len(source_text.encode("utf-8"))
+    return None
+
+
 async def _load_ast_source(
     file_: Any,
     *,
     head_sha: str,
     rules: list[AstInstruction],
+    max_file_size_kb: int | None,
     source_loader: SourceLoader,
     semaphore: asyncio.Semaphore,
 ) -> _LoadedAstSource:
     path = _file_path(file_)
-    if bool(getattr(file_, "is_binary", False)):
-        return _LoadedAstSource(file_)
-    language = language_for_path(path)
-    if language is None:
-        return _LoadedAstSource(file_)
-    if not any(
-        _matches_ast_path(path, rule.path) and (not rule.languages or language in rule.languages)
-        for rule in rules
-    ):
-        return _LoadedAstSource(file_)
+    if _file_status(file_) == "removed":
+        return _LoadedAstSource(file_, measured_size_bytes=0)
 
+    is_binary = bool(getattr(file_, "is_binary", False))
+    language = language_for_path(path)
+    needs_ast = bool(
+        not is_binary
+        and language is not None
+        and any(
+            _matches_ast_path(path, rule.path)
+            and (not rule.languages or language in rule.languages)
+            for rule in rules
+        )
+    )
+    known_size = _authoritative_file_size_bytes(file_)
+    size_cap_bytes = max_file_size_kb * 1024 if max_file_size_kb is not None else None
+    needs_size = size_cap_bytes is not None and known_size is None
+
+    if not needs_ast and not needs_size:
+        return _LoadedAstSource(file_, measured_size_bytes=known_size)
+
+    fetch_limit = (
+        size_cap_bytes if (needs_size and size_cap_bytes is not None) else MAX_AST_SOURCE_BYTES
+    )
     try:
         async with semaphore:
-            source = await source_loader(path, head_sha, max_bytes=MAX_AST_SOURCE_BYTES)
+            source = await source_loader(path, head_sha, max_bytes=fetch_limit)
     except Exception as exc:
+        msg_lower = str(exc).lower()
+        if size_cap_bytes is not None and "exceeds" in msg_lower:
+            return _LoadedAstSource(file_, measured_size_bytes=size_cap_bytes + 1)
+        if size_cap_bytes is not None and not needs_ast and "not base64 encoded" in msg_lower:
+            # GitHub checked `item.size > max_bytes` before `item.encoding != "base64"`.
+            return _LoadedAstSource(file_, measured_size_bytes=size_cap_bytes)
+        if not needs_ast:
+            return _LoadedAstSource(file_)
         reason = type(exc).__name__
         logger.warning("AST source unavailable for %s (%s)", path, reason)
         warning = ReviewControlWarning(path=path, reason=reason)
@@ -251,7 +310,24 @@ async def _load_ast_source(
             replace(file_, source_warning=reason),
             warning=warning,
         )
-    return _LoadedAstSource(replace(file_, source_text=source, source_warning=None))
+
+    actual_bytes = len(source.encode("utf-8"))
+    if not needs_ast:
+        return _LoadedAstSource(file_, measured_size_bytes=actual_bytes)
+    if size_cap_bytes is not None and actual_bytes > size_cap_bytes:
+        return _LoadedAstSource(file_, measured_size_bytes=actual_bytes)
+    if actual_bytes > MAX_AST_SOURCE_BYTES:
+        reason = "exceeds_ast_source_limit"
+        warning = ReviewControlWarning(path=path, reason=reason)
+        return _LoadedAstSource(
+            replace(file_, source_warning=reason),
+            warning=warning,
+            measured_size_bytes=actual_bytes,
+        )
+    return _LoadedAstSource(
+        replace(file_, source_text=source, source_warning=None),
+        measured_size_bytes=actual_bytes,
+    )
 
 
 def _ast_control_metadata(
@@ -344,18 +420,12 @@ def profile_guidance(profile: str) -> str:
     return "Surface concrete security, correctness, performance, architecture, and test risks with changed-line evidence."
 
 
-def _estimated_file_size_bytes(file_: Any) -> int:
-    for attr_owner in (file_, getattr(file_, "file", None)):
-        if attr_owner is None:
-            continue
-        for attr_name in ("size_bytes", "size"):
-            raw_size = getattr(attr_owner, attr_name, None)
-            if isinstance(raw_size, int) and not isinstance(raw_size, bool) and raw_size >= 0:
-                return raw_size
-
-    source_text = getattr(file_, "source_text", None)
-    if isinstance(source_text, str):
-        return len(source_text.encode("utf-8"))
+def _estimated_file_size_bytes(file_: Any, *, measured_size_bytes: int | None = None) -> int:
+    if measured_size_bytes is not None:
+        return measured_size_bytes
+    known = _authoritative_file_size_bytes(file_)
+    if known is not None:
+        return known
 
     patch = getattr(file_, "patch", None)
     if not isinstance(patch, str):
@@ -372,7 +442,13 @@ def _estimated_file_size_bytes(file_: Any) -> int:
     return 0
 
 
-def _skip_reason(path: str, settings: ReviewSettings, *, file_: Any = None) -> str | None:
+def _skip_reason(
+    path: str,
+    settings: ReviewSettings,
+    *,
+    file_: Any = None,
+    measured_size_bytes: int | None = None,
+) -> str | None:
     if settings.ignore_patterns and _parse_ignore_lines(settings.ignore_patterns).is_ignored(path):
         return "ignore_file"
     if settings.path_include and not _matches_any(path, settings.path_include):
@@ -384,7 +460,8 @@ def _skip_reason(path: str, settings: ReviewSettings, *, file_: Any = None) -> s
     if (
         file_ is not None
         and settings.max_file_size_kb is not None
-        and _estimated_file_size_bytes(file_) > settings.max_file_size_kb * 1024
+        and _estimated_file_size_bytes(file_, measured_size_bytes=measured_size_bytes)
+        > settings.max_file_size_kb * 1024
     ):
         return "max_file_size_kb"
     return None

@@ -7,10 +7,18 @@ schema addition does not break the client.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ModelWrapValidatorHandler,
+    PrivateAttr,
+    model_validator,
+)
 
 PullRequestState = Literal["open", "closed", "all"]
 ReviewEvent = Literal["APPROVE", "REQUEST_CHANGES", "COMMENT"]
@@ -92,12 +100,64 @@ class Branch(_APIObject):
 
 
 class PullRequestRef(_APIObject):
-    """The ``head`` or ``base`` ref on a pull request."""
+    """The ``head`` or ``base`` ref on a pull request.
+
+    Repository provenance (``repo.id``, ``repo.full_name``, and deleted-fork
+    ``repo: null`` markers) is captured in transient private attributes so
+    cross-repo/fork checks work reliably without serializing private fork
+    metadata into ``model_dump()`` or persisted webhook state.
+    """
 
     ref: str
     sha: str
     label: str
-    repo: Repository | None = None
+    _repo_id: int | None = PrivateAttr(default=None)
+    _repo_full_name: str | None = PrivateAttr(default=None)
+    _repo_explicitly_null: bool = PrivateAttr(default=False)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _capture_transient_repo_metadata(
+        cls,
+        value: Any,
+        handler: ModelWrapValidatorHandler[Self],
+    ) -> Self:
+        if isinstance(value, cls):
+            return value
+        has_repo_key = isinstance(value, Mapping) and "repo" in value
+        raw_repo = value.get("repo") if isinstance(value, Mapping) else None
+        instance = handler(value)
+        instance._set_transient_repo_metadata(raw_repo, has_repo_key=has_repo_key)
+        return instance
+
+    def _set_transient_repo_metadata(self, raw_repo: Any, *, has_repo_key: bool) -> None:
+        if raw_repo is None:
+            self._repo_explicitly_null = has_repo_key
+            return
+        raw_id = (
+            raw_repo.get("id") if isinstance(raw_repo, Mapping) else getattr(raw_repo, "id", None)
+        )
+        if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+            self._repo_id = raw_id
+        raw_full = (
+            raw_repo.get("full_name")
+            if isinstance(raw_repo, Mapping)
+            else getattr(raw_repo, "full_name", None)
+        )
+        if isinstance(raw_full, str) and raw_full.strip():
+            self._repo_full_name = raw_full.strip()
+
+    @property
+    def repo_id(self) -> int | None:
+        return self._repo_id
+
+    @property
+    def repo_full_name(self) -> str | None:
+        return self._repo_full_name
+
+    @property
+    def repo_was_deleted(self) -> bool:
+        return self._repo_explicitly_null
 
 
 class Label(_APIObject):
