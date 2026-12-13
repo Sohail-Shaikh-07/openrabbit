@@ -539,6 +539,50 @@ async def test_max_file_size_kb_handles_deletions_and_pass_two_ast_source() -> N
     )
     assert exhausted_cap_with_wip.allow_per_agent_filter_override is False
 
+    # Invalid UTF-8 bytes under `max_file_size_kb` (1024 raw 0xff bytes == 1 KiB, which expand to
+    # 3 KiB of U+FFFD replacement bytes when decoded) must be measured by raw repository byte size
+    import base64
+
+    import httpx
+
+    from github_.client import GitHubClient
+
+    raw_non_utf8 = b"\xff" * 900  # < 1 KiB raw, but 2700 UTF-8 bytes after U+FFFD replacement
+    transport = httpx.MockTransport(
+        lambda req: httpx.Response(
+            200,
+            json={
+                "type": "file",
+                "encoding": "base64",
+                "size": len(raw_non_utf8),
+                "content": base64.b64encode(raw_non_utf8).decode("ascii"),
+            },
+        )
+    )
+    async with GitHubClient(token="ghs_test", transport=transport) as gh_client:
+        latin_res = await prepare_review_controls(
+            _StubPayload(
+                pull_request=_pr(),
+                head_sha="sha999",
+                files=[_StubFile(path="src/legacy_latin1.py", patch="+x = 1\n")],
+            ),
+            ReviewSettings(
+                max_file_size_kb=1,
+                ast_instructions=[
+                    AstInstruction(
+                        path="src/**/*.py",
+                        symbols=["function"],
+                        instructions="Check fn.",
+                    )
+                ],
+            ),
+            source_loader=lambda p, r, *, max_bytes: gh_client.get_file_text(
+                "acme", "openrabbit", p, r, max_bytes=max_bytes
+            ),
+        )
+    assert [f.path for f in latin_res.filtered_payload.files] == ["src/legacy_latin1.py"]
+    assert latin_res.skipped_paths == []
+
 
 @pytest.mark.asyncio
 async def test_min_comment_severity_filtering_and_publisher_gate() -> None:

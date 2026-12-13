@@ -97,6 +97,17 @@ class GitHubContentNotBase64Error(GitHubAPIError):
         super().__init__(422, "repository file content is not base64 encoded")
 
 
+class RawSizedText(str):
+    """Decoded UTF-8 file text preserving its exact pre-decode raw byte length."""
+
+    raw_size_bytes: int
+
+    def __new__(cls, text: str, *, raw_size_bytes: int) -> Self:
+        instance = super().__new__(cls, text)
+        instance.raw_size_bytes = raw_size_bytes
+        return instance
+
+
 class _RetryableStatus(Exception):
     """Internal sentinel used to drive tenacity retries on retryable status codes."""
 
@@ -309,7 +320,10 @@ class GitHubClient:
             raise GitHubAPIError(422, "repository file content is invalid base64") from exc
         if len(decoded) > max_bytes:
             raise GitHubFileTooLargeError(actual_size=len(decoded), max_bytes=max_bytes)
-        return decoded.decode("utf-8", errors="replace")
+        return RawSizedText(
+            decoded.decode("utf-8", errors="replace"),
+            raw_size_bytes=len(decoded),
+        )
 
     async def list_directory_contents(
         self,

@@ -358,22 +358,30 @@ async def _load_ast_source(
             measured_size_bytes=known_size,
         )
 
-    actual_bytes = len(source.encode("utf-8"))
+    raw_byte_attr = getattr(source, "raw_size_bytes", None)
+    raw_bytes = (
+        raw_byte_attr
+        if isinstance(raw_byte_attr, int)
+        and not isinstance(raw_byte_attr, bool)
+        and raw_byte_attr >= 0
+        else len(source.encode("utf-8"))
+    )
     if not needs_ast:
-        return _LoadedAstSource(file_, measured_size_bytes=actual_bytes)
-    if size_cap_bytes is not None and actual_bytes > size_cap_bytes:
-        return _LoadedAstSource(file_, measured_size_bytes=actual_bytes)
-    if actual_bytes > MAX_AST_SOURCE_BYTES:
+        return _LoadedAstSource(file_, measured_size_bytes=raw_bytes)
+    if size_cap_bytes is not None and raw_bytes > size_cap_bytes:
+        return _LoadedAstSource(file_, measured_size_bytes=raw_bytes)
+    encoded_source_bytes = len(source.encode("utf-8"))
+    if encoded_source_bytes > MAX_AST_SOURCE_BYTES:
         reason = "exceeds_ast_source_limit"
         warning = ReviewControlWarning(path=path, reason=reason)
         return _LoadedAstSource(
             _with_source_warning(file_, reason),
             warning=warning,
-            measured_size_bytes=actual_bytes,
+            measured_size_bytes=raw_bytes,
         )
     return _LoadedAstSource(
         replace(file_, source_text=source, source_warning=None),
-        measured_size_bytes=actual_bytes,
+        measured_size_bytes=raw_bytes,
     )
 
 
