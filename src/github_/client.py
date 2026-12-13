@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import base64
 import binascii
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Self
 from urllib.parse import quote
@@ -485,6 +485,62 @@ class GitHubClient:
             params={"per_page": per_page},
         )
         return _PR_COMMITS.validate_python(pages)
+
+    async def list_repository_commits(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        path: str | None = None,
+        sha: str | None = None,
+        per_page: int = 30,
+    ) -> list[PullRequestCommit]:
+        """Fetch a single bounded page of commits on ``owner/repo`` (optionally scoped to ``path``)."""
+        params: dict[str, Any] = {"per_page": max(1, min(100, per_page))}
+        if path and path.strip():
+            params["path"] = path.strip().lstrip("/")
+        if sha and sha.strip():
+            params["sha"] = sha.strip()
+        data = await self._get(f"/repos/{owner}/{repo}/commits", params=params)
+        if not isinstance(data, list):
+            raise GitHubAPIError(422, "expected repository commits array")
+        return _PR_COMMITS.validate_python(data)
+
+    async def request_pull_reviewers(
+        self,
+        owner: str,
+        repo: str,
+        number: int,
+        *,
+        reviewers: Sequence[str] = (),
+        team_reviewers: Sequence[str] = (),
+    ) -> PullRequest:
+        """Request human and/or team reviewers on a pull request."""
+        if number < 1:
+            raise ValueError("pull request number must be a positive integer")
+        clean_users = list(
+            dict.fromkeys(
+                item.strip().lstrip("@") for item in reviewers if item.strip().lstrip("@")
+            )
+        )
+        clean_teams = list(
+            dict.fromkeys(
+                item.strip().lstrip("@") for item in team_reviewers if item.strip().lstrip("@")
+            )
+        )
+        if not clean_users and not clean_teams:
+            raise ValueError("request_pull_reviewers requires at least one user or team reviewer")
+        payload: dict[str, Any] = {}
+        if clean_users:
+            payload["reviewers"] = clean_users
+        if clean_teams:
+            payload["team_reviewers"] = clean_teams
+        data = await self._request(
+            "POST",
+            f"/repos/{owner}/{repo}/pulls/{number}/requested_reviewers",
+            json=payload,
+        )
+        return PullRequest.model_validate(data)
 
     async def list_pull_reviews(
         self,

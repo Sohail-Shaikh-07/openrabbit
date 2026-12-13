@@ -8,6 +8,7 @@ this handle.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from github_.client import GitHubClient
@@ -137,6 +138,36 @@ class RepositoryHandle:
 
     async def list_pull_commits(self, number: int) -> list[PullRequestCommit]:
         return await self.client.list_pull_commits(self.owner, self.repo, number)
+
+    async def list_repository_commits(
+        self,
+        *,
+        path: str | None = None,
+        sha: str | None = None,
+        per_page: int = 30,
+    ) -> list[PullRequestCommit]:
+        return await self.client.list_repository_commits(
+            self.owner,
+            self.repo,
+            path=path,
+            sha=sha,
+            per_page=per_page,
+        )
+
+    async def request_pull_reviewers(
+        self,
+        number: int,
+        *,
+        reviewers: Sequence[str] = (),
+        team_reviewers: Sequence[str] = (),
+    ) -> PullRequest:
+        return await self.client.request_pull_reviewers(
+            self.owner,
+            self.repo,
+            number,
+            reviewers=reviewers,
+            team_reviewers=team_reviewers,
+        )
 
     async def list_pull_reviews(self, number: int) -> list[PullRequestReview]:
         return await self.client.list_pull_reviews(self.owner, self.repo, number)

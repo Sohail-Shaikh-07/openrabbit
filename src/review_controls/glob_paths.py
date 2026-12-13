@@ -125,7 +125,8 @@ class IgnorePatternSet:
         return ignored
 
 
-def _strip_unescaped_trailing_space(value: str) -> str:
+def strip_unescaped_trailing_space(value: str) -> str:
+    """Strip trailing spaces and tabs from ``value`` while preserving ``\\ `` and ``\\t``."""
     end = len(value)
     while end > 0 and value[end - 1] in (" ", "\t"):
         backslashes = 0
@@ -139,7 +140,8 @@ def _strip_unescaped_trailing_space(value: str) -> str:
     return value[:end]
 
 
-def _has_unescaped_trailing_slash(value: str) -> bool:
+def has_unescaped_trailing_slash(value: str) -> bool:
+    """Return ``True`` when ``value`` ends with an unescaped ``/`` (not ``/**``)."""
     if not value.endswith("/") or value.endswith("/**"):
         return False
     backslashes = 0
@@ -150,7 +152,8 @@ def _has_unescaped_trailing_slash(value: str) -> bool:
     return backslashes % 2 == 0
 
 
-def _unescape_ignore_segments(expr: str) -> list[str] | None:
+def unescape_gitignore_segments(expr: str) -> list[str] | None:
+    """Split ``expr`` on unescaped ``/`` and convert ``\\`` escapes to ``fnmatch`` tokens."""
     segments: list[str] = []
     current: list[str] = []
     idx = 0
@@ -200,7 +203,7 @@ def _unescape_ignore_segments(expr: str) -> list[str] | None:
 
 
 def _compile_ignore_line(raw_line: str) -> IgnorePatternRule | None:
-    line = _strip_unescaped_trailing_space(raw_line.rstrip("\r\n").lstrip(" \t"))
+    line = strip_unescaped_trailing_space(raw_line.rstrip("\r\n").lstrip(" \t"))
     if not line or line.startswith("#"):
         return None
 
@@ -208,7 +211,7 @@ def _compile_ignore_line(raw_line: str) -> IgnorePatternRule | None:
     expr = line
     if expr.startswith("!"):
         negated = True
-        expr = _strip_unescaped_trailing_space(expr[1:].lstrip(" \t"))
+        expr = strip_unescaped_trailing_space(expr[1:].lstrip(" \t"))
         if not expr:
             return None
     canonical = f"!{expr}" if negated else line
@@ -217,11 +220,11 @@ def _compile_ignore_line(raw_line: str) -> IgnorePatternRule | None:
     while expr.startswith("/"):
         expr = expr[1:]
 
-    dir_only = _has_unescaped_trailing_slash(expr)
-    while _has_unescaped_trailing_slash(expr):
+    dir_only = has_unescaped_trailing_slash(expr)
+    while has_unescaped_trailing_slash(expr):
         expr = expr[:-1]
 
-    segments = _unescape_ignore_segments(expr)
+    segments = unescape_gitignore_segments(expr)
     if not segments:
         return None
     norm = "/".join(segments)
