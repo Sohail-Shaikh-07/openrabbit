@@ -233,6 +233,7 @@ def test_parse_codeowners_matches_github_specification() -> None:
             "docs/getting\\ started @space-dir-owner",
             "trailing\\  @trailing-space-owner",
             "literal\\*star.txt @star-owner",
+            "\\#secret @escaped-hash-owner",
             "/public/",
         ]
     )
@@ -271,6 +272,8 @@ def test_parse_codeowners_matches_github_specification() -> None:
     assert [t.handle for t in parsed.owners_for_path("trailing ")] == ["trailing-space-owner"]
     assert [t.handle for t in parsed.owners_for_path("literal*star.txt")] == ["star-owner"]
     assert [t.handle for t in parsed.owners_for_path("literalXstar.txt")] == ["root-only"]
+    # Escaped leading `\#` is unsupported by GitHub and must not override earlier rules
+    assert [t.handle for t in parsed.owners_for_path("#secret")] == ["root-only"]
     # Zero-owner reset rule clears inherited `*` owner
     assert parsed.owners_for_path("public/index.html") == ()
 
@@ -588,7 +591,7 @@ async def test_maybe_auto_assign_reviewers_codeowners_fallback_and_422_retry() -
     assert res_email_commit.source == "codeowners"
     assert res_email_commit.assigned_users == ("go-author-match",)
 
-    # 4. Unresolvable email CODEOWNERS rule does NOT clear into unrelated commit-history reviewers
+    # 4. Unresolvable email CODEOWNERS owner falls back to commit-history ranking
     unresolved_email_handle = _FakeAutoAssignHandle(
         files=[_make_file("cmd/main.go")],
         remote_files={".github/CODEOWNERS": "*.go external-list@example.com\n"},
@@ -603,10 +606,9 @@ async def test_maybe_auto_assign_reviewers_codeowners_fallback_and_422_retry() -
         handle=unresolved_email_handle,
         pr_number=42,
     )
-    assert res_unresolved.status == "no_candidates"
-    assert res_unresolved.source == "codeowners"
-    assert res_unresolved.detail == "unresolved_email_owners"
-    assert unresolved_email_handle.requested_calls == []
+    assert res_unresolved.status == "assigned"
+    assert res_unresolved.source == "commit_history"
+    assert res_unresolved.assigned_users == ("unrelated-committer",)
 
 
 @pytest.mark.asyncio

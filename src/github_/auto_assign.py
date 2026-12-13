@@ -301,7 +301,7 @@ def _has_unsupported_codeowners_syntax(expr: str) -> bool:
 
 def _compile_codeowners_pattern(raw_pattern: str) -> tuple[str, ...] | None:
     expr = strip_unescaped_trailing_space(raw_pattern.lstrip(" \t"))
-    if not expr or expr.startswith("!") or _has_unsupported_codeowners_syntax(expr):
+    if not expr or expr.startswith(("!", "\\#")) or _has_unsupported_codeowners_syntax(expr):
         return None
 
     anchored = expr.startswith("/")
@@ -683,21 +683,6 @@ async def resolve_codeowners_emails(
     return CodeOwnersFile(source_path=codeowners.source_path, rules=tuple(updated_rules))
 
 
-def _is_covered_only_by_unresolved_email_owners(
-    codeowners: CodeOwnersFile | None,
-    pr_file: PullRequestFile,
-) -> bool:
-    if codeowners is None:
-        return False
-    candidate_paths = [pr_file.filename]
-    if pr_file.previous_filename and pr_file.previous_filename != pr_file.filename:
-        candidate_paths.append(pr_file.previous_filename)
-    collected: list[CodeOwnerTarget] = []
-    for path in candidate_paths:
-        collected.extend(codeowners.owners_for_path(path))
-    return bool(collected) and all(target.kind == "email" for target in collected)
-
-
 def _extract_local_git_noreply_logins(
     workspace_root: Path,
     paths: Sequence[str],
@@ -1013,21 +998,9 @@ async def maybe_auto_assign_reviewers(
             chosen_source = "codeowners"
 
     if not selected_users and not selected_teams:
-        history_files = [
-            pr_file
-            for pr_file in changed_files
-            if not _is_covered_only_by_unresolved_email_owners(codeowners, pr_file)
-        ]
-        if not history_files and codeowners is not None:
-            return AutoAssignResult(
-                status="no_candidates",
-                source="codeowners",
-                codeowners_path=codeowners_path,
-                detail="unresolved_email_owners",
-            )
         selected_users = await rank_commit_history_reviewers(
             handle,
-            history_files,
+            changed_files,
             base_ref=base_ref,
             pr_author_login=pr_author,
             excluded_logins=excluded,
