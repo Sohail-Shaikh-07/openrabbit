@@ -29,6 +29,8 @@ from github_.client import (
     GitHubAPIError,
     GitHubAuthError,
     GitHubClient,
+    GitHubContentNotBase64Error,
+    GitHubFileTooLargeError,
 )
 from github_.diff import DiffLine, Hunk, LineKind, parse_patch
 from github_.inline_comments import (
@@ -218,6 +220,8 @@ __all__ = [
     "GitHubAuthError",
     "GitHubCheckRunPublisher",
     "GitHubClient",
+    "GitHubContentNotBase64Error",
+    "GitHubFileTooLargeError",
     "Handler",
     "Hunk",
     "InMemoryCommandStateStore",

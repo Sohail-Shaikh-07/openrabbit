@@ -166,19 +166,21 @@ def _project(previous: PollState, current: list[PullRequestSummary]) -> PollStat
     """Build the next state from the current poll results.
 
     Closed pull requests drop out: we only list open ones, so any number absent
-    from ``current`` no longer needs to be tracked.
+    from ``current`` no longer needs to be tracked. Per-PR automatic review
+    counts are preserved across poll rounds for open pull requests.
     """
-    _ = previous
-    return PollState(
-        pull_requests={
-            pr.number: SeenPullRequest(
-                number=pr.number,
-                updated_at=_isoformat(pr.updated_at),
-                head_sha=pr.head.sha,
-            )
-            for pr in current
-        }
-    )
+    projected: dict[int, SeenPullRequest] = {}
+    for pr in current:
+        prev_seen = previous.pull_requests.get(pr.number)
+        projected[pr.number] = SeenPullRequest(
+            number=pr.number,
+            updated_at=_isoformat(pr.updated_at),
+            head_sha=pr.head.sha,
+            automatic_reviews_count=(
+                prev_seen.automatic_reviews_count if prev_seen is not None else 0
+            ),
+        )
+    return PollState(pull_requests=projected)
 
 
 def _isoformat(value: datetime) -> str:
