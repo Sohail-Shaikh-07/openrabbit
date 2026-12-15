@@ -26,8 +26,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from configs.hierarchy import DEPENDABOT_LOGINS
-from configs.schema import MinCommentSeverity, ReviewSettings
+from configs.schema import DEPENDABOT_LOGINS, MinCommentSeverity, ReviewSettings
 from review_controls.glob_paths import matches_any_branch_pattern
 
 if TYPE_CHECKING:

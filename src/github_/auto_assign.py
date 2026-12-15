@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from cli.logging import get_logger
-from configs.hierarchy import DEPENDABOT_LOGINS
+from configs.schema import DEPENDABOT_LOGINS
 from configs.settings import Settings
 from github_.client import GitHubAPIError, GitHubAuthError
 from github_.inline_replies import DEFAULT_OPENRABBIT_BOT_LOGINS
