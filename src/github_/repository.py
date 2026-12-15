@@ -8,18 +8,22 @@ this handle.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from github_.client import GitHubClient
 from github_.models import (
     Branch,
+    CheckRun,
+    CombinedCommitStatus,
     Issue,
     IssueComment,
     Label,
     PullRequest,
     PullRequestCommit,
     PullRequestFile,
+    PullRequestMergeMethod,
+    PullRequestMergeResult,
     PullRequestReview,
     PullRequestReviewComment,
     PullRequestReviewThread,
@@ -106,6 +110,87 @@ class RepositoryHandle:
 
     async def get_pull_request(self, number: int) -> PullRequest:
         return await self.client.get_pull_request(self.owner, self.repo, number)
+
+    async def create_pull_request(
+        self,
+        *,
+        title: str,
+        head: str,
+        base: str,
+        body: str = "",
+        draft: bool = False,
+    ) -> PullRequest:
+        return await self.client.create_pull_request(
+            self.owner,
+            self.repo,
+            title=title,
+            head=head,
+            base=base,
+            body=body,
+            draft=draft,
+        )
+
+    async def merge_pull_request(
+        self,
+        number: int,
+        *,
+        commit_title: str | None = None,
+        commit_message: str | None = None,
+        sha: str | None = None,
+        merge_method: PullRequestMergeMethod = "squash",
+    ) -> PullRequestMergeResult:
+        return await self.client.merge_pull_request(
+            self.owner,
+            self.repo,
+            number,
+            commit_title=commit_title,
+            commit_message=commit_message,
+            sha=sha,
+            merge_method=merge_method,
+        )
+
+    async def get_collaborator_permission(self, username: str) -> str:
+        return await self.client.get_collaborator_permission(self.owner, self.repo, username)
+
+    async def get_combined_commit_status(self, ref: str) -> CombinedCommitStatus:
+        return await self.client.get_combined_commit_status(self.owner, self.repo, ref)
+
+    async def list_check_runs_for_ref(
+        self,
+        ref: str,
+        *,
+        check_name: str | None = None,
+        per_page: int = 100,
+    ) -> list[CheckRun]:
+        return await self.client.list_check_runs_for_ref(
+            self.owner,
+            self.repo,
+            ref,
+            check_name=check_name,
+            per_page=per_page,
+        )
+
+    async def commit_files_to_branch(
+        self,
+        *,
+        branch: str,
+        base_commit_sha: str,
+        files: Mapping[str, str],
+        message: str,
+        force_update_openrabbit_branch: bool = False,
+    ) -> str:
+        return await self.client.commit_files_to_branch(
+            self.owner,
+            self.repo,
+            branch=branch,
+            base_commit_sha=base_commit_sha,
+            files=files,
+            message=message,
+            force_update_openrabbit_branch=force_update_openrabbit_branch,
+        )
+
+    async def delete_branch_ref(self, branch: str) -> None:
+        await self.client.delete_branch_ref(self.owner, self.repo, branch)
 
     async def update_pull_request(
         self,

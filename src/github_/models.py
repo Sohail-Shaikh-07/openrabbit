@@ -35,6 +35,8 @@ CheckRunConclusion = Literal[
     "timed_out",
 ]
 CheckAnnotationLevel = Literal["notice", "warning", "failure"]
+CommitStatusState = Literal["error", "failure", "pending", "success"]
+PullRequestMergeMethod = Literal["merge", "squash", "rebase"]
 
 
 class _APIObject(BaseModel):
@@ -374,3 +376,30 @@ class CheckRun(_APIObject):
     started_at: datetime | None = None
     completed_at: datetime | None = None
     output: CheckRunOutput | None = None
+
+
+class CommitStatusItem(_APIObject):
+    """One status context entry inside GitHub's combined commit status response."""
+
+    context: str
+    state: CommitStatusState
+    description: str | None = None
+    target_url: str | None = None
+    id: int | None = None
+
+
+class CombinedCommitStatus(_APIObject):
+    """Combined legacy commit status returned by ``GET /repos/{o}/{r}/commits/{ref}/status``."""
+
+    state: CommitStatusState
+    sha: str
+    total_count: int = 0
+    statuses: list[CommitStatusItem] = Field(default_factory=list)
+
+
+class PullRequestMergeResult(_APIObject):
+    """Outcome payload returned by ``PUT /repos/{o}/{r}/pulls/{number}/merge``."""
+
+    merged: bool
+    sha: str | None = None
+    message: str = ""

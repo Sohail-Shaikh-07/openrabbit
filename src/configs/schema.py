@@ -33,6 +33,14 @@ DetectionMode = Literal["budget", "balanced", "precise", "ultra"]
 CorrectnessInvocation = Literal["automatic", "manual", "off"]
 CheckRunAgentsInvocation = Literal["automatic_with_files", "always", "manual", "off"]
 MinCommentSeverity = Literal["low", "medium", "high", "critical", "off"]
+
+DEPENDABOT_LOGINS: frozenset[str] = frozenset(
+    {
+        "dependabot[bot]",
+        "dependabot-preview[bot]",
+        "dependabot",
+    }
+)
 PersonalToggleChoice = Literal["repo_default", "on", "off"]
 PersonalCorrectnessChoice = Literal["repo_default", "automatic", "manual", "off"]
 PersonalCheckRunAgentsChoice = Literal[

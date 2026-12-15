@@ -33,12 +33,15 @@ from github_.models import (
     CheckRunConclusion,
     CheckRunOutput,
     CheckRunStatus,
+    CombinedCommitStatus,
     Issue,
     IssueComment,
     Label,
     PullRequest,
     PullRequestCommit,
     PullRequestFile,
+    PullRequestMergeMethod,
+    PullRequestMergeResult,
     PullRequestReview,
     PullRequestReviewComment,
     PullRequestReviewThread,
@@ -64,6 +67,33 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_MAX_RETRIES = 4
 RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 _BASE64_ASCII_WHITESPACE = str.maketrans("", "", " \t\r\n")
+_GIT_FORBIDDEN_REF_CHARS = frozenset({" ", "~", "^", ":", "?", "*", "[", "\\"})
+
+
+def validate_git_branch_name(branch: str) -> str:
+    """Validate ``branch`` against ``git-check-ref-format`` rules and return stripped ref."""
+    cleaned = branch.strip()
+    if not cleaned or len(cleaned) > 240:
+        raise ValueError("git branch name must be between 1 and 240 characters")
+    if cleaned.startswith("refs/"):
+        raise ValueError("git branch name must not include a 'refs/' prefix")
+    if (
+        cleaned == "@"
+        or cleaned.startswith(("-", "/", "."))
+        or cleaned.endswith(("/", ".", ".lock"))
+        or ".." in cleaned
+        or "//" in cleaned
+        or "@{" in cleaned
+    ):
+        raise ValueError(f"invalid git branch name: {branch!r}")
+    for ch in cleaned:
+        code = ord(ch)
+        if code < 32 or code == 127 or ch in _GIT_FORBIDDEN_REF_CHARS:
+            raise ValueError(f"invalid character in git branch name: {branch!r}")
+    for segment in cleaned.split("/"):
+        if not segment or segment.startswith(".") or segment.endswith(".lock"):
+            raise ValueError(f"invalid segment in git branch name: {branch!r}")
+    return cleaned
 
 
 class GitHubAuthError(RuntimeError):
@@ -409,6 +439,241 @@ class GitHubClient:
     async def get_pull_request(self, owner: str, repo: str, number: int) -> PullRequest:
         data = await self._get(f"/repos/{owner}/{repo}/pulls/{number}")
         return PullRequest.model_validate(data)
+
+    async def create_pull_request(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        title: str,
+        head: str,
+        base: str,
+        body: str = "",
+        draft: bool = False,
+    ) -> PullRequest:
+        """Open a new pull request merging ``head`` into ``base`` on ``owner/repo``."""
+        clean_title = title.strip()
+        if not clean_title:
+            raise ValueError("create_pull_request requires a non-empty title")
+        clean_head = validate_git_branch_name(head)
+        clean_base = validate_git_branch_name(base)
+        if clean_head == clean_base:
+            raise ValueError("create_pull_request head and base branches must differ")
+        payload: dict[str, Any] = {
+            "title": clean_title,
+            "head": clean_head,
+            "base": clean_base,
+            "body": body,
+            "draft": draft,
+        }
+        try:
+            data = await self._request(
+                "POST",
+                f"/repos/{owner}/{repo}/pulls",
+                json=payload,
+            )
+        except _RetryableStatus as exc:
+            raise GitHubAPIError(exc.status_code, "create pull request unavailable") from exc
+        return PullRequest.model_validate(data)
+
+    async def merge_pull_request(
+        self,
+        owner: str,
+        repo: str,
+        number: int,
+        *,
+        commit_title: str | None = None,
+        commit_message: str | None = None,
+        sha: str | None = None,
+        merge_method: PullRequestMergeMethod = "squash",
+    ) -> PullRequestMergeResult:
+        """Merge an open pull request via GitHub's REST merge endpoint."""
+        if number < 1:
+            raise ValueError("pull request number must be a positive integer")
+        payload: dict[str, Any] = {"merge_method": merge_method}
+        if commit_title is not None and commit_title.strip():
+            payload["commit_title"] = commit_title.strip()
+        if commit_message is not None:
+            payload["commit_message"] = commit_message
+        if sha is not None and sha.strip():
+            payload["sha"] = sha.strip()
+        try:
+            data = await self._request(
+                "PUT",
+                f"/repos/{owner}/{repo}/pulls/{number}/merge",
+                json=payload,
+            )
+        except _RetryableStatus as exc:
+            raise GitHubAPIError(exc.status_code, "merge pull request unavailable") from exc
+        return PullRequestMergeResult.model_validate(data)
+
+    async def get_collaborator_permission(
+        self,
+        owner: str,
+        repo: str,
+        username: str,
+    ) -> str:
+        """Return ``username``'s repository permission level (``admin``/``maintain``/``write``/...)."""
+        cleaned = username.strip().lstrip("@")
+        if not cleaned or "/" in cleaned:
+            raise ValueError("username must be a valid GitHub handle")
+        encoded_user = quote(cleaned, safe="")
+        try:
+            data = await self._get(f"/repos/{owner}/{repo}/collaborators/{encoded_user}/permission")
+        except _RetryableStatus as exc:
+            raise GitHubAPIError(exc.status_code, "collaborator permission unavailable") from exc
+        if not isinstance(data, dict):
+            raise GitHubAPIError(422, "expected collaborator permission object")
+        return str(data.get("permission") or "none").strip().lower()
+
+    async def get_combined_commit_status(
+        self,
+        owner: str,
+        repo: str,
+        ref: str,
+    ) -> CombinedCommitStatus:
+        """Fetch combined commit status contexts for ``ref``."""
+        clean_ref = ref.strip()
+        if not clean_ref:
+            raise ValueError("ref must be non-empty")
+        encoded_ref = quote(clean_ref, safe="")
+        try:
+            data = await self._get(f"/repos/{owner}/{repo}/commits/{encoded_ref}/status")
+        except _RetryableStatus as exc:
+            raise GitHubAPIError(exc.status_code, "combined commit status unavailable") from exc
+        return CombinedCommitStatus.model_validate(data)
+
+    async def commit_files_to_branch(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        branch: str,
+        base_commit_sha: str,
+        files: Mapping[str, str],
+        message: str,
+        force_update_openrabbit_branch: bool = False,
+    ) -> str:
+        """Create an atomic Git commit from ``base_commit_sha`` and point ``branch`` at it."""
+        clean_branch = validate_git_branch_name(branch)
+        clean_base_sha = base_commit_sha.strip()
+        if len(clean_base_sha) != 40 or any(
+            ch not in "0123456789abcdefABCDEF" for ch in clean_base_sha
+        ):
+            raise ValueError(
+                f"base_commit_sha must be a 40-hex commit SHA, got {base_commit_sha!r}"
+            )
+        clean_message = message.strip()
+        if not clean_message:
+            raise ValueError("commit message must not be empty")
+        if not files:
+            raise ValueError("commit_files_to_branch requires at least one file")
+        if force_update_openrabbit_branch and not clean_branch.startswith("openrabbit/"):
+            raise ValueError("force branch update is restricted to openrabbit/* branches")
+
+        validated_files: list[tuple[str, str]] = []
+        for raw_path, content in files.items():
+            norm = "/".join(seg for seg in raw_path.replace("\\", "/").strip().split("/") if seg)
+            parts = norm.split("/") if norm else []
+            if (
+                not parts
+                or ":" in norm
+                or "\x00" in norm
+                or any(part in {".", ".."} or part.casefold() == ".git" for part in parts)
+                or (
+                    len(parts) >= 2
+                    and parts[0].casefold() == ".github"
+                    and parts[1].casefold() == "workflows"
+                )
+            ):
+                raise ValueError(f"unsafe commit file path rejected: {raw_path!r}")
+            validated_files.append((norm, content))
+
+        try:
+            base_commit_data = await self._get(
+                f"/repos/{owner}/{repo}/git/commits/{clean_base_sha}"
+            )
+            tree_obj = base_commit_data.get("tree") if isinstance(base_commit_data, dict) else None
+            base_tree_sha = tree_obj.get("sha") if isinstance(tree_obj, dict) else None
+            if not isinstance(base_tree_sha, str) or not base_tree_sha.strip():
+                raise GitHubAPIError(422, "expected base git commit tree sha")
+
+            tree_entries: list[dict[str, str]] = []
+            for rel_path, content in validated_files:
+                encoded_blob = base64.b64encode(content.encode("utf-8")).decode("ascii")
+                blob_data = await self._request(
+                    "POST",
+                    f"/repos/{owner}/{repo}/git/blobs",
+                    json={"content": encoded_blob, "encoding": "base64"},
+                )
+                blob_sha = blob_data.get("sha") if isinstance(blob_data, dict) else None
+                if not isinstance(blob_sha, str) or not blob_sha.strip():
+                    raise GitHubAPIError(422, "expected created git blob sha")
+                tree_entries.append(
+                    {
+                        "path": rel_path,
+                        "mode": "100644",
+                        "type": "blob",
+                        "sha": blob_sha.strip(),
+                    }
+                )
+
+            created_tree = await self._request(
+                "POST",
+                f"/repos/{owner}/{repo}/git/trees",
+                json={"base_tree": base_tree_sha.strip(), "tree": tree_entries},
+            )
+            new_tree_sha = created_tree.get("sha") if isinstance(created_tree, dict) else None
+            if not isinstance(new_tree_sha, str) or not new_tree_sha.strip():
+                raise GitHubAPIError(422, "expected created git tree sha")
+
+            created_commit = await self._request(
+                "POST",
+                f"/repos/{owner}/{repo}/git/commits",
+                json={
+                    "message": clean_message,
+                    "tree": new_tree_sha.strip(),
+                    "parents": [clean_base_sha],
+                },
+            )
+            new_commit_sha = created_commit.get("sha") if isinstance(created_commit, dict) else None
+            if not isinstance(new_commit_sha, str) or not new_commit_sha.strip():
+                raise GitHubAPIError(422, "expected created git commit sha")
+            commit_sha = new_commit_sha.strip()
+
+            try:
+                await self._request(
+                    "POST",
+                    f"/repos/{owner}/{repo}/git/refs",
+                    json={"ref": f"refs/heads/{clean_branch}", "sha": commit_sha},
+                )
+            except GitHubAPIError as exc:
+                if exc.status_code != 422 or not force_update_openrabbit_branch:
+                    raise
+                encoded_branch = quote(clean_branch, safe="/")
+                await self._request(
+                    "PATCH",
+                    f"/repos/{owner}/{repo}/git/refs/heads/{encoded_branch}",
+                    json={"sha": commit_sha, "force": True},
+                )
+        except _RetryableStatus as exc:
+            raise GitHubAPIError(exc.status_code, "git commit push unavailable") from exc
+
+        return commit_sha
+
+    async def delete_branch_ref(self, owner: str, repo: str, branch: str) -> None:
+        """Delete an ``openrabbit/*`` branch reference after a Fix PR is merged."""
+        clean_branch = validate_git_branch_name(branch)
+        if not clean_branch.startswith("openrabbit/"):
+            raise ValueError("delete_branch_ref is restricted to openrabbit/* branches")
+        encoded_branch = quote(clean_branch, safe="/")
+        try:
+            await self._request_raw(
+                "DELETE",
+                f"/repos/{owner}/{repo}/git/refs/heads/{encoded_branch}",
+            )
+        except _RetryableStatus as exc:
+            raise GitHubAPIError(exc.status_code, "delete branch ref unavailable") from exc
 
     async def update_pull_request(
         self,

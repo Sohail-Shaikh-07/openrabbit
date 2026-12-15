@@ -15,6 +15,7 @@ from io import StringIO
 from pathlib import Path
 from typing import Any
 
+from agents.fix_agent import build_sandboxed_fix_handler
 from cli.commands.daemon import (
     clear_daemon_state,
     daemon_state_is_running,
@@ -341,6 +342,7 @@ def build_inline_reply_processor(
     *,
     handle: RepositoryHandle,
     env: dict[str, str] | None = None,
+    workspace: Path | None = None,
     command_store: CommandStateStore | None = None,
     fix_handler: InlineFixHandler | None = None,
     review_runner: ReviewRunner | None = None,
@@ -353,6 +355,11 @@ def build_inline_reply_processor(
     improve = improve_runner or _run_manual_improve
     ask = ask_runner or _run_manual_ask
     describe = describe_runner or _run_manual_describe
+    resolved_fix_handler = fix_handler or build_sandboxed_fix_handler(
+        settings,
+        env=env,
+        workspace=workspace,
+    )
 
     async def _answer_thread_question(
         context: InlineThreadContext,
@@ -440,7 +447,7 @@ def build_inline_reply_processor(
     return InlineReplyProcessor(
         handle,
         command_store=command_store or InMemoryCommandStateStore(),
-        fix_handler=fix_handler,
+        fix_handler=resolved_fix_handler,
         thread_question_handler=_answer_thread_question,
         learning_recorder=_record_inline_learning,
         pr_command_executor=_execute_pr_command,
@@ -465,6 +472,7 @@ def build_workspace_inline_reply_handler(
         settings,
         handle=handle,
         env=env,
+        workspace=workspace,
         command_store=FileCommandStateStore(command_state_path),
         fix_handler=fix_handler,
         review_runner=review_runner,

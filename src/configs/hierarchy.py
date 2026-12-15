@@ -36,6 +36,7 @@ from configs.policy_inheritance import (
     validate_policy_cascade_for_settings,
 )
 from configs.schema import (
+    DEPENDABOT_LOGINS,
     ApprovabilitySettings,
     PersonalAuthorOverrides,
     ReviewSettings,
@@ -59,14 +60,6 @@ SettingOrigin = Literal[
     "personal_override",
     "repo_skip_authors_clamp",
 ]
-
-DEPENDABOT_LOGINS = frozenset(
-    {
-        "dependabot[bot]",
-        "dependabot-preview[bot]",
-        "dependabot",
-    }
-)
 
 _APPROVABILITY_FRONTMATTER_SETTING_FIELDS = (
     "mode",
