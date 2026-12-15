@@ -230,6 +230,16 @@ def validate_safe_fix_rel_path(raw_path: str | None) -> tuple[str | None, str]:
     return (safe, "")
 
 
+def _extract_line_terminator(raw_line: str) -> str | None:
+    if raw_line.endswith("\r\n"):
+        return "\r\n"
+    if raw_line.endswith("\n"):
+        return "\n"
+    if raw_line.endswith("\r"):
+        return "\r"
+    return None
+
+
 def apply_line_range_replacement(
     original_text: str,
     *,
@@ -238,16 +248,13 @@ def apply_line_range_replacement(
     replacement: str,
     preserve_trailing_blank_line: bool = False,
 ) -> str:
-    """Replace 1-indexed inclusive ``start_line..end_line`` preserving line endings."""
+    """Replace 1-indexed inclusive ``start_line..end_line`` preserving untouched line terminators."""
     if start_line < 1 or end_line < start_line:
         raise ValueError(f"invalid line span {start_line}..{end_line}")
-    term_match = re.search(r"\r\n|\n", original_text)
-    newline = term_match.group(0) if term_match is not None else "\n"
-    had_trailing_newline = original_text.endswith("\n")
-    orig_lines = original_text.splitlines()
-    if end_line > len(orig_lines):
+    orig_raw_lines = original_text.splitlines(keepends=True)
+    if end_line > len(orig_raw_lines):
         raise ValueError(
-            f"line span {start_line}..{end_line} exceeds file length ({len(orig_lines)} lines)"
+            f"line span {start_line}..{end_line} exceeds file length ({len(orig_raw_lines)} lines)"
         )
     normalized_rep = replacement.replace("\r\n", "\n").replace("\r", "\n")
     if preserve_trailing_blank_line:
@@ -258,11 +265,36 @@ def apply_line_range_replacement(
         trimmed = normalized_rep[:-1] if normalized_rep.endswith("\n") else normalized_rep
         replacement_lines = trimmed.split("\n")
 
-    merged_lines = orig_lines[: start_line - 1] + replacement_lines + orig_lines[end_line:]
-    if not merged_lines:
-        return ""
-    body = newline.join(merged_lines)
-    return f"{body}{newline}" if had_trailing_newline else body
+    prefix = list(orig_raw_lines[: start_line - 1])
+    replaced_span = orig_raw_lines[start_line - 1 : end_line]
+    suffix = list(orig_raw_lines[end_line:])
+
+    local_newline: str | None = None
+    for raw_line in replaced_span:
+        local_newline = _extract_line_terminator(raw_line)
+        if local_newline is not None:
+            break
+    if local_newline is None and prefix:
+        local_newline = _extract_line_terminator(prefix[-1])
+    if local_newline is None and suffix:
+        local_newline = _extract_line_terminator(suffix[0])
+    if local_newline is None:
+        local_newline = "\n"
+
+    span_ended_with_newline = _extract_line_terminator(replaced_span[-1]) is not None
+
+    formatted_replacement: list[str] = []
+    if replacement_lines:
+        last_idx = len(replacement_lines) - 1
+        for idx, rep_line in enumerate(replacement_lines):
+            if idx == last_idx and not suffix and not span_ended_with_newline:
+                formatted_replacement.append(rep_line)
+            else:
+                formatted_replacement.append(f"{rep_line}{local_newline}")
+    elif not suffix and prefix and not span_ended_with_newline:
+        prefix[-1] = prefix[-1].rstrip("\r\n")
+
+    return "".join([*prefix, *formatted_replacement, *suffix])
 
 
 def relocate_line_span_if_shifted(
@@ -282,7 +314,7 @@ def relocate_line_span_if_shifted(
     if not target_slice:
         return None
 
-    if end_line <= len(head_lines) and head_lines[start_line - 1 : end_line] == target_slice:
+    if comment_lines == head_lines:
         return (start_line, end_line)
 
     span_len = len(target_slice)
@@ -306,7 +338,7 @@ def relocate_line_span_if_shifted(
 
     if len(context_matches) == 1:
         return context_matches[0]
-    if len(exact_matches) == 1:
+    if not context_matches and len(exact_matches) == 1:
         return exact_matches[0]
     return None
 
@@ -550,8 +582,6 @@ def _write_sandbox_files(sandbox_dir: Path, files: Mapping[str, str]) -> None:
 
 def _collect_diagnostic_multiset(
     results: Sequence[ToolRunResult],
-    *,
-    watched_paths: frozenset[str],
 ) -> tuple[Counter[tuple[str, str, str, str, str]], list[str]]:
     counts: Counter[tuple[str, str, str, str, str]] = Counter()
     hard_failures: list[str] = []
@@ -559,15 +589,11 @@ def _collect_diagnostic_multiset(
         if res.status in {ToolStatus.timed_out, ToolStatus.error}:
             hard_failures.append(f"{res.tool}: {res.summary}")
             continue
-        matched_watched_diag = False
         for diag in res.diagnostics:
             norm_file = diag.file.replace("\\", "/").lstrip("./")
-            if watched_paths and norm_file and norm_file not in watched_paths:
-                continue
-            matched_watched_diag = True
             key = (res.tool, norm_file, diag.severity, diag.code, diag.message)
             counts[key] += 1
-        if res.status is ToolStatus.failed and not res.diagnostics and not matched_watched_diag:
+        if res.status is ToolStatus.failed and not res.diagnostics:
             hard_failures.append(f"{res.tool}: {res.summary}")
     return (counts, hard_failures)
 
@@ -590,8 +616,6 @@ def verify_files_in_sandbox(
                 new_diagnostics=(syntax_err,),
             )
 
-    watched = frozenset(path.replace("\\", "/").lstrip("./") for path in updated_files)
-
     with _open_isolated_sandbox(workspace_root=workspace_root, head_sha=head_sha) as (
         sandbox_dir,
         used_worktree,
@@ -604,17 +628,11 @@ def verify_files_in_sandbox(
             return SandboxVerificationReport(passed=True, used_git_worktree=used_worktree)
 
         baseline_results = quality_runner.run(sandbox_dir)
-        baseline_counts, baseline_hard_failures = _collect_diagnostic_multiset(
-            baseline_results,
-            watched_paths=watched,
-        )
+        baseline_counts, baseline_hard_failures = _collect_diagnostic_multiset(baseline_results)
 
         _write_sandbox_files(sandbox_dir, updated_files)
         post_results = quality_runner.run(sandbox_dir)
-        post_counts, post_hard_failures = _collect_diagnostic_multiset(
-            post_results,
-            watched_paths=watched,
-        )
+        post_counts, post_hard_failures = _collect_diagnostic_multiset(post_results)
 
         new_hard = [item for item in post_hard_failures if item not in set(baseline_hard_failures)]
         added_diags = post_counts - baseline_counts

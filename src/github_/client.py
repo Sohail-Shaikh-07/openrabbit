@@ -598,8 +598,26 @@ class GitHubClient:
             if not isinstance(base_tree_sha, str) or not base_tree_sha.strip():
                 raise GitHubAPIError(422, "expected base git commit tree sha")
 
+            base_tree = base_tree_sha.strip()
+            existing_modes = await self._resolve_existing_tree_modes(
+                owner,
+                repo,
+                base_tree_sha=base_tree,
+                paths=[rel_path for rel_path, _ in validated_files],
+            )
+
             tree_entries: list[dict[str, str]] = []
             for rel_path, content in validated_files:
+                existing_mode = existing_modes.get(rel_path)
+                if existing_mode is None:
+                    file_mode = "100644"
+                elif existing_mode in {"100644", "100755"}:
+                    file_mode = existing_mode
+                else:
+                    raise GitHubAPIError(
+                        422,
+                        f"cannot overwrite non-regular git entry ({existing_mode}) at {rel_path!r}",
+                    )
                 encoded_blob = base64.b64encode(content.encode("utf-8")).decode("ascii")
                 blob_data = await self._request(
                     "POST",
@@ -612,7 +630,7 @@ class GitHubClient:
                 tree_entries.append(
                     {
                         "path": rel_path,
-                        "mode": "100644",
+                        "mode": file_mode,
                         "type": "blob",
                         "sha": blob_sha.strip(),
                     }
@@ -621,7 +639,7 @@ class GitHubClient:
             created_tree = await self._request(
                 "POST",
                 f"/repos/{owner}/{repo}/git/trees",
-                json={"base_tree": base_tree_sha.strip(), "tree": tree_entries},
+                json={"base_tree": base_tree, "tree": tree_entries},
             )
             new_tree_sha = created_tree.get("sha") if isinstance(created_tree, dict) else None
             if not isinstance(new_tree_sha, str) or not new_tree_sha.strip():
@@ -660,6 +678,88 @@ class GitHubClient:
             raise GitHubAPIError(exc.status_code, "git commit push unavailable") from exc
 
         return commit_sha
+
+    async def _resolve_existing_tree_modes(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        base_tree_sha: str,
+        paths: Sequence[str],
+    ) -> dict[str, str]:
+        """Look up existing Git tree modes (e.g. ``100755``) for ``paths`` under ``base_tree_sha``."""
+        wanted = set(paths)
+        if not wanted:
+            return {}
+        try:
+            tree_data = await self._get(
+                f"/repos/{owner}/{repo}/git/trees/{base_tree_sha}",
+                params={"recursive": "1"},
+            )
+        except GitHubAPIError as exc:
+            if exc.status_code == 404:
+                return {}
+            raise
+
+        modes: dict[str, str] = {}
+        raw_entries = tree_data.get("tree") if isinstance(tree_data, dict) else None
+        if isinstance(raw_entries, list):
+            for entry in raw_entries:
+                if not isinstance(entry, dict):
+                    continue
+                e_path = entry.get("path")
+                e_mode = entry.get("mode")
+                if isinstance(e_path, str) and e_path in wanted and isinstance(e_mode, str):
+                    modes[e_path] = e_mode.strip()
+
+        truncated = bool(tree_data.get("truncated")) if isinstance(tree_data, dict) else False
+        if truncated:
+            for rel_path in paths:
+                if rel_path in modes:
+                    continue
+                walked_mode = await self._lookup_single_tree_path_mode(
+                    owner,
+                    repo,
+                    root_tree_sha=base_tree_sha,
+                    rel_path=rel_path,
+                )
+                if walked_mode is not None:
+                    modes[rel_path] = walked_mode
+        return modes
+
+    async def _lookup_single_tree_path_mode(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        root_tree_sha: str,
+        rel_path: str,
+    ) -> str | None:
+        segments = [seg for seg in rel_path.split("/") if seg]
+        cur_sha = root_tree_sha
+        for idx, seg in enumerate(segments):
+            is_last = idx == len(segments) - 1
+            tree_data = await self._get(f"/repos/{owner}/{repo}/git/trees/{cur_sha}")
+            raw_entries = tree_data.get("tree") if isinstance(tree_data, dict) else None
+            if not isinstance(raw_entries, list):
+                return None
+            matched_entry: dict[str, Any] | None = None
+            for entry in raw_entries:
+                if isinstance(entry, dict) and entry.get("path") == seg:
+                    matched_entry = entry
+                    break
+            if matched_entry is None:
+                return None
+            if is_last:
+                mode = matched_entry.get("mode")
+                return mode.strip() if isinstance(mode, str) else None
+            if matched_entry.get("type") != "tree":
+                return None
+            next_sha = matched_entry.get("sha")
+            if not isinstance(next_sha, str) or not next_sha.strip():
+                return None
+            cur_sha = next_sha.strip()
+        return None
 
     async def delete_branch_ref(self, owner: str, repo: str, branch: str) -> None:
         """Delete an ``openrabbit/*`` branch reference after a Fix PR is merged."""

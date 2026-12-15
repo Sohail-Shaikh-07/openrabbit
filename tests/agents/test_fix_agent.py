@@ -291,10 +291,33 @@ def test_apply_line_range_replacement_and_line_shift_relocation() -> None:
         == "a = 1\nc = 3\n"
     )
 
+    # Mixed LF/CRLF file preserves untouched line terminators byte-for-byte
+    mixed_eol = "first\r\nsecond\nthird\r\n"
+    assert (
+        apply_line_range_replacement(
+            mixed_eol,
+            start_line=2,
+            end_line=2,
+            replacement="SECOND",
+        )
+        == "first\r\nSECOND\nthird\r\n"
+    )
+
     # Shifted lines between review comment commit and newer head commit
     old_rev = "def run():\n    bad = eval(x)\n    return bad\n"
     shifted_head = "# header1\n# header2\ndef run():\n    bad = eval(x)\n    return bad\n"
     assert relocate_line_span_if_shifted(old_rev, shifted_head, start_line=2, end_line=2) == (4, 4)
+
+    # Same line number now holds an identical common line, while surrounding context moved below
+    old_same_pos = "def first():\n    pass\ndef target():\n    return None\n    # marker\n"
+    head_same_pos = (
+        "# inserted_1\n# inserted_2\ndef first():\n    return None\n"
+        "def target():\n    return None\n    # marker\n"
+    )
+    assert relocate_line_span_if_shifted(old_same_pos, head_same_pos, start_line=4, end_line=4) == (
+        6,
+        6,
+    )
 
     # Ambiguous duplicate block without unique context returns None (fail-closed)
     ambiguous_head = (
@@ -422,6 +445,15 @@ def test_verify_files_in_sandbox_git_worktree_cleanup_and_quality_diff(tmp_path:
                     "location": {"row": 2, "column": 5},
                 }
             )
+        if "BREAK_CALLER" in text:
+            diags.append(
+                {
+                    "code": "arg-type",
+                    "message": "Incompatible argument in dependent caller",
+                    "filename": str(workspace / "caller.py"),
+                    "location": {"row": 8, "column": 1},
+                }
+            )
         return CommandExecution(
             exit_code=1,
             stdout=json.dumps(diags),
@@ -455,6 +487,16 @@ def test_verify_files_in_sandbox_git_worktree_cleanup_and_quality_diff(tmp_path:
     assert not regressed_report.passed
     assert "F821" in regressed_report.failure_summary
 
+    caller_regressed = verify_files_in_sandbox(
+        original_files={"app.py": "def add(a: int, b: int) -> int:\n    return a + b\n"},
+        updated_files={"app.py": "def add(a: int, b: int) -> int:\n    return BREAK_CALLER\n"},
+        head_sha=head_sha,
+        workspace_root=repo_dir,
+        quality_runner=runner,
+    )
+    assert not caller_regressed.passed
+    assert "caller.py" in caller_regressed.failure_summary
+
     # Verify temporary worktree was removed and pruned cleanly
     worktrees = subprocess.run(
         ["git", "worktree", "list"],
@@ -478,11 +520,32 @@ async def test_github_client_git_data_commit_pr_status_and_merge_endpoints() -> 
 
         if request.method == "GET" and path.endswith(f"/git/commits/{_HEAD_SHA}"):
             return httpx.Response(200, json={"sha": _HEAD_SHA, "tree": {"sha": "1" * 40}})
+        if request.method == "GET" and path.endswith(f"/git/trees/{'1' * 40}"):
+            return httpx.Response(
+                200,
+                json={
+                    "sha": "1" * 40,
+                    "truncated": False,
+                    "tree": [
+                        {
+                            "path": "scripts/deploy.sh",
+                            "mode": "100755",
+                            "type": "blob",
+                            "sha": "8" * 40,
+                        }
+                    ],
+                },
+            )
         if request.method == "POST" and path.endswith("/git/blobs"):
             decoded = base64.b64decode(body["content"]).decode("utf-8")
-            assert "SELECT ? FROM users" in decoded
+            assert "SELECT ? FROM users" in decoded or "#!/usr/bin/env bash" in decoded
             return httpx.Response(201, json={"sha": "2" * 40})
         if request.method == "POST" and path.endswith("/git/trees"):
+            by_path = {entry["path"]: entry["mode"] for entry in body["tree"]}
+            if "scripts/deploy.sh" in by_path:
+                assert by_path["scripts/deploy.sh"] == "100755"
+            if "src/db.py" in by_path:
+                assert by_path["src/db.py"] == "100644"
             return httpx.Response(201, json={"sha": "3" * 40})
         if request.method == "POST" and path.endswith("/git/commits"):
             return httpx.Response(201, json={"sha": _FIX_COMMIT_SHA})
@@ -537,7 +600,10 @@ async def test_github_client_git_data_commit_pr_status_and_merge_endpoints() -> 
         sha = await handle.commit_files_to_branch(
             branch="openrabbit/fix-pr-42-7",
             base_commit_sha=_HEAD_SHA,
-            files={"src/db.py": "query = 'SELECT ? FROM users'\n"},
+            files={
+                "src/db.py": "query = 'SELECT ? FROM users'\n",
+                "scripts/deploy.sh": "#!/usr/bin/env bash\nset -euo pipefail\n",
+            },
             message="fix: parameterize SQL query",
             force_update_openrabbit_branch=True,
         )

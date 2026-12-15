@@ -7,6 +7,8 @@ parallel and merges their findings before ranking.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from agents.architecture import ArchitectureAgent
 from agents.base import BaseReviewAgent
 from agents.bugs import BugDetectionAgent
@@ -25,24 +27,51 @@ from agents.factory import (
     build_llm_client,
     build_review_agents,
 )
-from agents.fix_agent import (
-    CIReadinessEvaluation,
-    GeneratedFilePatch,
-    RefCIReadiness,
-    SandboxedFixAgent,
-    SandboxVerificationReport,
-    apply_line_range_replacement,
-    build_sandboxed_fix_handler,
-    evaluate_ref_ci_readiness,
-    relocate_line_span_if_shifted,
-    validate_safe_fix_rel_path,
-    verify_files_in_sandbox,
-)
 from agents.llm import LLMClient, OllamaClient, OpenAIClient, OpenAICompatibleClient
 from agents.models import AgentResult, Finding, ReviewState, Severity
 from agents.performance import PerformanceAgent
 from agents.security import SecurityAgent
 from agents.test_coverage import TestCoverageAgent
+
+if TYPE_CHECKING:
+    from agents.fix_agent import (
+        CIReadinessEvaluation,
+        GeneratedFilePatch,
+        RefCIReadiness,
+        SandboxedFixAgent,
+        SandboxVerificationReport,
+        apply_line_range_replacement,
+        build_sandboxed_fix_handler,
+        evaluate_ref_ci_readiness,
+        relocate_line_span_if_shifted,
+        validate_safe_fix_rel_path,
+        verify_files_in_sandbox,
+    )
+
+_FIX_AGENT_EXPORTS = frozenset(
+    {
+        "CIReadinessEvaluation",
+        "GeneratedFilePatch",
+        "RefCIReadiness",
+        "SandboxVerificationReport",
+        "SandboxedFixAgent",
+        "apply_line_range_replacement",
+        "build_sandboxed_fix_handler",
+        "evaluate_ref_ci_readiness",
+        "relocate_line_span_if_shifted",
+        "validate_safe_fix_rel_path",
+        "verify_files_in_sandbox",
+    }
+)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _FIX_AGENT_EXPORTS:
+        from agents import fix_agent
+
+        return getattr(fix_agent, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "AgentResult",
