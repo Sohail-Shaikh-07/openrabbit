@@ -49,6 +49,10 @@ CHECK_NAME_CORRECTNESS = "OpenRabbit - Correctness"
 CHECK_NAME_SECURITY_QUALITY = "OpenRabbit - Security & Quality Gate"
 CHECK_NAME_APPROVABILITY = "OpenRabbit - Approvability"
 
+ACTION_ID_GENERATE_TESTS = "generate_tests"
+ACTION_ID_GENERATE_DOCSTRINGS = "generate_docstrings"
+ACTION_ID_FIX_CI = "fix_ci"
+
 MAX_ANNOTATIONS_PER_BATCH = 50
 MAX_TITLE_CHARS = 250
 MAX_OUTPUT_CHARS = 65_000
@@ -69,6 +73,31 @@ class CheckRunSpec:
     actions: tuple[CheckRunAction, ...] = ()
     external_id: str | None = None
     details_url: str | None = None
+
+
+def build_finishing_touch_actions(*, include_fix_ci: bool = True) -> tuple[CheckRunAction, ...]:
+    """Return GitHub Check Run action buttons for Finishing Touches workflows (OP-195)."""
+    actions = [
+        CheckRunAction(
+            label="Generate Tests",
+            description="Open a Fix PR with unit tests",
+            identifier=ACTION_ID_GENERATE_TESTS,
+        ),
+        CheckRunAction(
+            label="Add Docstrings",
+            description="Open a Fix PR with docstrings",
+            identifier=ACTION_ID_GENERATE_DOCSTRINGS,
+        ),
+    ]
+    if include_fix_ci:
+        actions.append(
+            CheckRunAction(
+                label="Fix CI Failure",
+                description="Diagnose and fix failing checks",
+                identifier=ACTION_ID_FIX_CI,
+            )
+        )
+    return tuple(actions)
 
 
 def _truncate(text: str, limit: int) -> str:

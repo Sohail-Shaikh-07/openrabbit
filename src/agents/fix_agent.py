@@ -97,7 +97,9 @@ DEFAULT_AUTO_MERGE_POLL_SECONDS = 5.0
 DEFAULT_AUTO_MERGE_MAX_WAIT_SECONDS = 180.0
 
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
-_SAFE_FIX_BRANCH_RE = re.compile(r"^openrabbit/fix-pr-\d+-\d+(?:-[a-z0-9-]+)?$")
+_SAFE_FIX_BRANCH_RE = re.compile(
+    r"^openrabbit/(?:fix-pr|tests-pr|docstrings-pr|fix-ci-pr)-\d+-[a-z0-9-]+$"
+)
 _BARE_FIX_TRIGGER_RE = re.compile(
     r"^\s*(?:please\s+|can\s+you\s+(?:please\s+)?|could\s+you\s+(?:please\s+)?)?"
     r"fix(?:\s+(?:it|this))?(?:\s+for\s+me)?[.!?]*\s*$",
@@ -827,7 +829,8 @@ class SandboxedFixAgent:
         """Adapter satisfying :data:`github_.inline_replies.InlineFixHandler`."""
         return await self.handle_fix_request(request, handle)
 
-    def _resolve_effective_pr_settings(self, pr_author_login: str) -> Settings:
+    def resolve_effective_pr_settings(self, pr_author_login: str) -> Settings:
+        """Resolve hierarchical settings (including Personal Author Overrides) for ``pr_author_login``."""
         resolved = resolve_effective_settings(
             self._settings,
             workspace_defaults=self._settings.workspace,
@@ -836,7 +839,8 @@ class SandboxedFixAgent:
         )
         return resolved.settings
 
-    def _get_or_build_llm_client(self, effective_settings: Settings) -> LLMClient:
+    def get_or_build_llm_client(self, effective_settings: Settings) -> LLMClient:
+        """Return the injected :class:`LLMClient` or construct one from ``effective_settings``."""
         if self._llm_client is not None:
             return self._llm_client
         api_key = (
@@ -853,13 +857,14 @@ class SandboxedFixAgent:
             return None
         return LocalQualityRunner(effective_settings.quality)
 
-    async def _is_requester_authorized(
+    async def is_requester_authorized(
         self,
         handle: FixRepositoryHandleProtocol,
         *,
         requested_by: str,
         pr_author_login: str,
     ) -> tuple[bool, str]:
+        """Verify that ``requested_by`` is a non-bot collaborator with write access."""
         cleaned_requester = requested_by.strip().lstrip("@")
         if not cleaned_requester or is_bot_reviewer_login(cleaned_requester):
             return (False, "bot_requester_rejected")
@@ -990,7 +995,7 @@ class SandboxedFixAgent:
             anchor_end, max(1, (resolved_span[0] if resolved_span else (raw_start or anchor_end)))
         )
 
-        llm = self._get_or_build_llm_client(effective_settings)
+        llm = self.get_or_build_llm_client(effective_settings)
         prompt = _build_llm_fix_prompt(
             rel_path=rel_path,
             file_text=head_text,
@@ -1286,7 +1291,7 @@ class SandboxedFixAgent:
                 ),
             )
 
-        authorized, auth_reason = await self._is_requester_authorized(
+        authorized, auth_reason = await self.is_requester_authorized(
             handle,
             requested_by=request.requested_by,
             pr_author_login=target_pr.user.login,
@@ -1306,7 +1311,7 @@ class SandboxedFixAgent:
                 ),
             )
 
-        effective_settings = self._resolve_effective_pr_settings(target_pr.user.login)
+        effective_settings = self.resolve_effective_pr_settings(target_pr.user.login)
 
         try:
             patch = await self._generate_single_file_patch(

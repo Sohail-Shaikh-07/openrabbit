@@ -22,11 +22,12 @@ review bodies when explicitly mentioning ``@openrabbit`` / ``/openrabbit``):
 from __future__ import annotations
 
 import asyncio
+import inspect
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal, Protocol, cast
 
 from cli.logging import get_logger
 from github_.client import GitHubAPIError
@@ -237,10 +238,10 @@ InlineLearningRecorder = Callable[
     [str, int, int, str, str],
     bool,
 ]
-InlinePRCommandExecutor = Callable[
-    [PullRequestCommand, int, RepositoryHandle],
-    Awaitable[str | None],
-]
+InlinePRCommandExecutor = (
+    Callable[[PullRequestCommand, int, RepositoryHandle], Awaitable[str | None]]
+    | Callable[[PullRequestCommand, int, RepositoryHandle, str, int], Awaitable[str | None]]
+)
 
 
 def safe_inline_repo_path(file_path: str | None) -> str | None:
@@ -772,11 +773,35 @@ class InlineReplyProcessor:
             elif trigger.kind == "pr_command" and trigger.pr_command is not None:
                 reply_text = ""
                 if self._pr_command_executor is not None:
-                    result_text = await self._pr_command_executor(
-                        trigger.pr_command,
-                        event.pr_number,
-                        self._handle,
-                    )
+                    param_count = len(inspect.signature(self._pr_command_executor).parameters)
+                    if param_count >= 5:
+                        five_arg_exec = cast(
+                            Callable[
+                                [PullRequestCommand, int, RepositoryHandle, str, int],
+                                Awaitable[str | None],
+                            ],
+                            self._pr_command_executor,
+                        )
+                        result_text = await five_arg_exec(
+                            trigger.pr_command,
+                            event.pr_number,
+                            self._handle,
+                            event.author_login,
+                            event.comment_id,
+                        )
+                    else:
+                        three_arg_exec = cast(
+                            Callable[
+                                [PullRequestCommand, int, RepositoryHandle],
+                                Awaitable[str | None],
+                            ],
+                            self._pr_command_executor,
+                        )
+                        result_text = await three_arg_exec(
+                            trigger.pr_command,
+                            event.pr_number,
+                            self._handle,
+                        )
                     reply_text = result_text or ""
                 if reply_text.strip():
                     reply_comment_id = await self._post_reply(event, context, reply_text)
