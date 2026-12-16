@@ -572,3 +572,27 @@ def test_v2_0_core_engine_plan_documents_release_scope() -> None:
         assert claim in plan
 
     assert "release-v2.0-plan.md" in gap
+
+
+def test_v2_2_release_notes_document_release_scope() -> None:
+    notes = (ROOT / "docs" / "release-v2.2.0.md").read_text(encoding="ascii").lower()
+    archive = (ROOT / "changelog" / "v2.2.0.txt").read_text(encoding="ascii").lower()
+
+    for claim in (
+        "openrabbit v2.2.0 release notes",
+        "op-186",
+        "op-195",
+        "check-run-agents",
+        "approvability.md",
+        "policy_repo",
+        "resolve_effective_settings",
+        "codeowners",
+        "agents.fix_agent",
+        "/openrabbit test",
+        "/openrabbit docstrings",
+        "/openrabbit fix-ci",
+    ):
+        assert claim in notes
+
+    assert "openrabbit v2.2.0" in archive
+    assert "sandboxed fix agent" in archive
