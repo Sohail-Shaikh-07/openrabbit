@@ -1,0 +1,11 @@
+OpenRabbit v2.2.0 - Macroscope Governance, Approvability, Policy Repo & Fix PRs
+
+Highlights:
+- Markdown Check Run Agents (`.openrabbit/check-run-agents/**/*.md` and `.macroscope/check-run-agents/**/*.md`) with relative-path override precedence, glob/author/label/branch filters, per-run budget caps, and Check Runs publishing.
+- Approvability Policy Engine (`.openrabbit/approvability.md` and `.macroscope/approvability.md`) supporting `permissive` / `strict` modes, `never_approve` / `only_approve` / `always_approve` path rules, Preview Mode, idempotent GitHub `APPROVE` reviews, and automatic rerun when the final review thread resolves.
+- Central Policy Repo inheritance (`repository.policy_repo`, `policy_ref`, `policy_path`, `policy_vars`) with Go-style template variables (`{{ .RepoName }}`, `{{ .Owner }}`, etc.), whole-file `.openrabbit/ignore` replacement, and strict safe-section boundaries.
+- Deterministic 5-tier hierarchical settings resolver (`Built-in -> Workspace Defaults -> Policy Repo -> Local Repo -> Approvability Frontmatter & Personal Author Overrides`) with `skip_authors` governance clamping and multi-repo `Mixed` state summarization.
+- PR eligibility filters (Draft, Dependabot, Cross-Repo/deleted-fork fail-closed, `skip_authors`, `skip_labels`, `skip_target_branches`, `max_automatic_reviews_per_pr`, `max_file_size_kb`, `min_comment_severity`) plus Magic PR Detection-Mode Labels (`openrabbit-budget/balanced/precise/ultra`) and `Always Review PR Labels`.
+- `CODEOWNERS` and commit-history Auto-Assign Human Reviewer engine (`review.auto_assign_reviewer`) with email resolution, zero-owner resets, rename awareness, and HTTP 422 individual-reviewer fallback.
+- Sandboxed Fix Agent (`"fix it for me"` / `/openrabbit fix`) with isolated detached `git worktree` and temporary sandbox verification, `LocalQualityRunner` differential regression gating, stacked Fix PR creation, and hierarchical `auto_merge_fix_prs` on green Check Runs + Commit Statuses.
+- Finishing Touches commands (`/openrabbit test`, `/openrabbit docstrings`, `/openrabbit fix-ci`) and GitHub Check Run `requested_action` buttons.
