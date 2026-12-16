@@ -192,14 +192,22 @@ def infer_target_test_path(
     suffix = posix.suffix.lower()
     stem = posix.stem
 
-    # Prefer an existing test file already touched in this PR that matches `stem`
+    # Prefer an existing test file already touched in this PR matching the language and exact stem
+    stem_lower = stem.lower()
+    expected_stems = {
+        stem_lower,
+        f"test_{stem_lower}",
+        f"{stem_lower}_test",
+        f"{stem_lower}.test",
+        f"{stem_lower}.spec",
+    }
     for pr_file in changed_files:
         if pr_file.status == "removed":
             continue
         if not is_recognized_test_path(pr_file.filename):
             continue
-        cand_stem = PurePosixPath(pr_file.filename).stem.lower()
-        if stem.lower() in cand_stem:
+        cand_posix = PurePosixPath(pr_file.filename)
+        if cand_posix.suffix.lower() == suffix and cand_posix.stem.lower() in expected_stems:
             safe_existing, _ = validate_safe_fix_rel_path(pr_file.filename)
             if safe_existing is not None:
                 return safe_existing

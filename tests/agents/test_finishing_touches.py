@@ -334,10 +334,20 @@ def test_test_path_recognition_inference_and_check_run_actions() -> None:
     assert infer_target_test_path("src/ui/Card.tsx") == "src/ui/Card.test.tsx"
     assert infer_target_test_path("pkg/auth.go") == "pkg/auth_test.go"
 
-    existing_touch = [_make_file("tests/integration/test_retry_flow.py")]
+    existing_touch = [
+        _make_file("web/retry.test.ts"),
+        _make_file("tests/integration/test_retry_registry.py"),
+        _make_file("tests/integration/test_retry.py"),
+    ]
     assert (
         infer_target_test_path("src/payments/retry.py", changed_files=existing_touch)
-        == "tests/integration/test_retry_flow.py"
+        == "tests/integration/test_retry.py"
+    )
+    # Cross-language or prefix-only test files do not hijack inference
+    cross_lang_only = [_make_file("web/retry.test.ts"), _make_file("tests/test_retry_other.py")]
+    assert (
+        infer_target_test_path("src/payments/retry.py", changed_files=cross_lang_only)
+        == "tests/payments/test_retry.py"
     )
 
     actions = build_finishing_touch_actions()
