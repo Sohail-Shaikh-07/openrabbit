@@ -918,11 +918,12 @@ async def _publish_ask_reply(
     summary: dict[str, object],
     publisher: IssueCommentPublisher | None,
 ) -> None:
-    body = _format_ask_reply(summary)
-    if publisher is not None:
-        await publisher(pr_number=pr_number, body=body)
-        return
-    await handle.create_issue_comment(pr_number, body=body)
+    await _publish_plain_reply(
+        handle,
+        pr_number=pr_number,
+        body=_format_ask_reply(summary),
+        publisher=publisher,
+    )
 
 
 async def _publish_summary_reply(
@@ -947,11 +948,12 @@ async def _publish_configuration_reply(
     pr_number: int,
     publisher: IssueCommentPublisher | None,
 ) -> None:
-    body = _format_configuration_reply(settings, repo=handle.full_name)
-    if publisher is not None:
-        await publisher(pr_number=pr_number, body=body)
-        return
-    await handle.create_issue_comment(pr_number, body=body)
+    await _publish_plain_reply(
+        handle,
+        pr_number=pr_number,
+        body=_format_configuration_reply(settings, repo=handle.full_name),
+        publisher=publisher,
+    )
 
 
 def _format_ask_reply(summary: dict[str, object]) -> str:

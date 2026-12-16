@@ -144,7 +144,7 @@ class _FakeFinishingHandle:
         *,
         pr: PullRequest | None = None,
         pull_files: list[PullRequestFile] | None = None,
-        files_by_path: dict[str, str] | None = None,
+        files_by_path: dict[str, str | Exception] | None = None,
         permissions: dict[str, str] | None = None,
         check_runs: list[CheckRun] | None = None,
         annotations_by_run: dict[int, list[CheckRunAnnotation]] | None = None,
@@ -195,7 +195,10 @@ class _FakeFinishingHandle:
         assert ref == _HEAD_SHA
         assert max_bytes > 0
         if path in self.files_by_path:
-            return self.files_by_path[path]
+            val = self.files_by_path[path]
+            if isinstance(val, Exception):
+                raise val
+            return val
         raise GitHubAPIError(404, "Not Found")
 
     async def commit_files_to_branch(
@@ -389,6 +392,11 @@ def test_python_docstring_discovery_and_decorator_safe_insertion() -> None:
     assert isinstance(charge_fn, ast.FunctionDef)
     assert "matching \\d+ cents" in (ast.get_docstring(charge_fn) or "")
 
+    # Deletion-only hunk matches ONLY the edited function, never falling back to all symbols
+    deletion_only_patch = "@@ -7,4 +7,3 @@\n     def charge(\n         amount_cents: int,\n     ) -> bool:\n-        _ = amount_cents\n         return amount_cents > 0\n"
+    del_missing = discover_missing_python_docstrings(source, patch=deletion_only_patch)
+    assert [sym.qualified_name for sym in del_missing] == ["PaymentGateway.charge"]
+
 
 @pytest.mark.asyncio
 async def test_finishing_touches_docstrings_unit_tests_and_security_guards() -> None:
@@ -451,6 +459,62 @@ async def test_finishing_touches_docstrings_unit_tests_and_security_guards() -> 
     assert evil_out.status == "failed"
     assert "recognized test files" in evil_out.reply_body
     assert evil_handle.committed == []
+
+    # 2b. Non-404 API failure reading existing test file aborts fail-closed without clobbering
+    err_read_handle = _FakeFinishingHandle(
+        pull_files=[_make_file("src/payments/fees.py")],
+        files_by_path={
+            "src/payments/fees.py": py_source,
+            "tests/payments/test_fees.py": GitHubAPIError(500, "Internal Server Error"),
+        },
+    )
+    err_read_agent = FinishingTouchesAgent(settings, llm_client=_QueuedLLMClient())
+    err_read_out = await err_read_agent.generate_unit_tests(
+        err_read_handle,
+        pr_number=42,
+        requested_by="alice",
+        trigger_id=709,
+    )
+    assert err_read_out.status == "failed"
+    assert "Could not read existing test file" in err_read_out.reply_body
+    assert err_read_handle.committed == []
+
+    # 2c. Large existing test file (>8,000 chars) appends new tests without losing a single existing test
+    large_existing = (
+        "\n\n".join(
+            f"def test_existing_case_{idx}() -> None:\n    assert {idx} >= 0" for idx in range(180)
+        )
+        + "\n"
+    )
+    assert len(large_existing) > 8500
+    append_llm = _QueuedLLMClient(
+        json.dumps(
+            {
+                "test_path": "tests/payments/test_fees.py",
+                "append_content": "def test_new_zero_fee_case() -> None:\n    assert compute_fee(50) == 0\n",
+                "summary": "Append zero fee unit test",
+            }
+        )
+    )
+    large_handle = _FakeFinishingHandle(
+        pull_files=[_make_file("src/payments/fees.py")],
+        files_by_path={
+            "src/payments/fees.py": py_source,
+            "tests/payments/test_fees.py": large_existing,
+        },
+    )
+    append_agent = FinishingTouchesAgent(settings, llm_client=append_llm)
+    append_out = await append_agent.generate_unit_tests(
+        large_handle,
+        pr_number=42,
+        requested_by="alice",
+        trigger_id=710,
+    )
+    assert append_out.status == "fix_pr_opened"
+    merged_test_file = large_handle.committed[0][1]["tests/payments/test_fees.py"]
+    assert "def test_existing_case_0()" in merged_test_file
+    assert "def test_existing_case_179()" in merged_test_file
+    assert "def test_new_zero_fee_case()" in merged_test_file
 
     # 3. `/openrabbit test` generates valid unit test module under `tests/payments/test_fees.py`
     good_test_llm = _QueuedLLMClient(

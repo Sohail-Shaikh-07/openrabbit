@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Protocol
 
+import httpx
+
 from agents.factory import (
     MissingModelAPIKeyError,
     MissingModelBaseURLError,
@@ -80,6 +82,15 @@ MAX_DOCSTRING_SYMBOLS_PER_FILE = 15
 MAX_TEST_SOURCE_FILES = 3
 MAX_FIX_CI_CANDIDATE_FILES = 4
 MAX_FIX_CI_EDITS = 6
+MAX_PROMPT_EXISTING_TEST_CHARS = 8_000
+
+_FILE_READ_ERRORS = (
+    GitHubFileTooLargeError,
+    GitHubContentNotBase64Error,
+    GitHubAPIError,
+    GitHubAuthError,
+)
+_LLM_CALL_ERRORS = (ValueError, httpx.HTTPError, RuntimeError, OSError)
 
 _TEST_DIR_NAMES = frozenset({"tests", "test", "__tests__", "spec", "specs"})
 _DOC_OR_CONFIG_EXTENSIONS = frozenset(
@@ -212,17 +223,23 @@ def infer_target_test_path(
     return f"tests/{stem}_test{posix.suffix}"
 
 
-def _added_right_lines_from_patch(patch: str | None) -> set[int]:
-    added: set[int] = set()
-    for hunk in parse_patch(patch):
+def _touched_right_lines_from_patch(patch: str | None) -> tuple[set[int], bool]:
+    hunks = parse_patch(patch)
+    if not hunks:
+        return (set(), False)
+    touched: set[int] = set()
+    for hunk in hunks:
         cur_new = hunk.new_start
         for diff_line in hunk.lines:
             if diff_line.kind == "addition":
-                added.add(cur_new)
+                touched.add(cur_new)
                 cur_new += 1
+            elif diff_line.kind == "deletion":
+                touched.add(max(1, cur_new - 1))
+                touched.add(max(1, cur_new))
             elif diff_line.kind == "context":
                 cur_new += 1
-    return added
+    return (touched, True)
 
 
 def _is_ellipsis_stub_body(body: Sequence[ast.stmt]) -> bool:
@@ -252,8 +269,10 @@ def discover_missing_python_docstrings(
     if not raw_lines:
         return []
 
-    added_lines = set() if include_all_lines else _added_right_lines_from_patch(patch)
-    restrict_by_lines = bool(added_lines) and not include_all_lines
+    touched_lines, has_hunks = (
+        (set(), False) if include_all_lines else _touched_right_lines_from_patch(patch)
+    )
+    restrict_by_lines = (not include_all_lines) and (patch is not None and has_hunks)
 
     found: list[UndocumentedPythonSymbol] = []
     seen_body_lines: set[int] = set()
@@ -283,7 +302,7 @@ def discover_missing_python_docstrings(
             else:
                 check_end = end_lineno
             overlaps_change = not restrict_by_lines or any(
-                ln in added_lines for ln in range(start_lineno, max(start_lineno, check_end) + 1)
+                ln in touched_lines for ln in range(start_lineno, max(start_lineno, check_end) + 1)
             )
 
             qualified = ".".join([*prefix, node.name])
@@ -807,12 +826,7 @@ class FinishingTouchesAgent:
                 continue
             try:
                 file_text = await handle.get_file_text(safe_path, head_sha, max_bytes=max_bytes)
-            except (
-                GitHubAPIError,
-                GitHubAuthError,
-                GitHubFileTooLargeError,
-                GitHubContentNotBase64Error,
-            ):
+            except _FILE_READ_ERRORS:
                 continue
 
             suffix = PurePosixPath(safe_path).suffix.lower()
@@ -833,7 +847,7 @@ class FinishingTouchesAgent:
                 try:
                     raw_resp = await llm.generate(prompt)
                     parsed = _extract_json_dict(raw_resp)
-                except Exception as exc:
+                except _LLM_CALL_ERRORS as exc:
                     _log.warning(
                         "finishing_touches.docstrings_llm_failed",
                         repo=handle.full_name,
@@ -862,7 +876,7 @@ class FinishingTouchesAgent:
                         file_text,
                         parsed.get("edits"),
                     )
-                except Exception as exc:
+                except _LLM_CALL_ERRORS as exc:
                     _log.warning(
                         "finishing_touches.generic_docstrings_failed",
                         repo=handle.full_name,
@@ -980,12 +994,7 @@ class FinishingTouchesAgent:
                 continue
             try:
                 src_text = await handle.get_file_text(safe_src, head_sha, max_bytes=max_bytes)
-            except (
-                GitHubAPIError,
-                GitHubAuthError,
-                GitHubFileTooLargeError,
-                GitHubContentNotBase64Error,
-            ):
+            except _FILE_READ_ERRORS:
                 continue
             loaded_sources.append((safe_src, src_text, pr_file.patch))
 
@@ -1000,15 +1009,14 @@ class FinishingTouchesAgent:
             primary_source_path,
             changed_files=changed_files,
         )
-        existing_test_content: str | None = None
-        try:
-            existing_test_content = await handle.get_file_text(
-                suggested_test_path,
-                head_sha,
-                max_bytes=max_bytes,
-            )
-        except (GitHubAPIError, GitHubAuthError):
-            existing_test_content = None
+        existing_test_content, read_err = await _read_optional_existing_file(
+            handle,
+            path=suggested_test_path,
+            ref=head_sha,
+            max_bytes=max_bytes,
+        )
+        if read_err is not None:
+            return read_err
 
         prompt = _build_unit_test_generation_prompt(
             loaded_sources=loaded_sources,
@@ -1020,7 +1028,7 @@ class FinishingTouchesAgent:
         try:
             raw_resp = await llm.generate(prompt)
             parsed = _extract_json_dict(raw_resp)
-        except Exception as exc:
+        except _LLM_CALL_ERRORS as exc:
             return InlineFixOutcome(
                 status="failed",
                 reply_body=f"Could not generate unit tests ({type(exc).__name__}): {exc}",
@@ -1037,33 +1045,34 @@ class FinishingTouchesAgent:
                 ),
             )
 
-        new_test_content = parsed.get("content")
-        if not isinstance(new_test_content, str) or not new_test_content.strip():
+        # If the LLM chose a different valid test path than `suggested_test_path`, load its baseline safely
+        baseline_content = existing_test_content
+        baseline_was_in_prompt = safe_test_path == suggested_test_path
+        if safe_test_path != suggested_test_path:
+            baseline_content, alt_read_err = await _read_optional_existing_file(
+                handle,
+                path=safe_test_path,
+                ref=head_sha,
+                max_bytes=max_bytes,
+            )
+            if alt_read_err is not None:
+                return alt_read_err
+
+        try:
+            new_test_content = _merge_generated_unit_test_content(
+                parsed,
+                baseline_content=baseline_content,
+                full_baseline_shown=(
+                    baseline_was_in_prompt
+                    and baseline_content is not None
+                    and len(baseline_content) <= MAX_PROMPT_EXISTING_TEST_CHARS
+                ),
+            )
+        except ValueError as exc:
             return InlineFixOutcome(
                 status="failed",
-                reply_body="Generated unit test content was empty.",
+                reply_body=f"Could not assemble unit tests for `{safe_test_path}`: {exc}",
             )
-        fence_wrapped = re.match(
-            r"^\s*```[A-Za-z0-9_-]*\r?\n(.*)\r?\n```\s*$",
-            new_test_content,
-            re.DOTALL,
-        )
-        if fence_wrapped is not None:
-            new_test_content = fence_wrapped.group(1)
-        if not new_test_content.endswith("\n"):
-            new_test_content += "\n"
-
-        # If the LLM chose a different valid test path than `suggested_test_path`, load its baseline
-        baseline_content = existing_test_content
-        if safe_test_path != suggested_test_path:
-            try:
-                baseline_content = await handle.get_file_text(
-                    safe_test_path,
-                    head_sha,
-                    max_bytes=max_bytes,
-                )
-            except (GitHubAPIError, GitHubAuthError):
-                baseline_content = None
 
         if baseline_content is not None and new_test_content == baseline_content:
             return InlineFixOutcome(
@@ -1192,12 +1201,7 @@ class FinishingTouchesAgent:
                 break
             try:
                 content = await handle.get_file_text(cand_path, head_sha, max_bytes=max_bytes)
-            except (
-                GitHubAPIError,
-                GitHubAuthError,
-                GitHubFileTooLargeError,
-                GitHubContentNotBase64Error,
-            ):
+            except _FILE_READ_ERRORS:
                 continue
             if content.splitlines():
                 loaded_candidates[cand_path] = content
@@ -1217,7 +1221,7 @@ class FinishingTouchesAgent:
             raw_resp = await llm.generate(prompt)
             parsed = _extract_json_dict(raw_resp)
             updated_files, summary = _apply_fix_ci_payload(parsed, loaded_candidates)
-        except Exception as exc:
+        except _LLM_CALL_ERRORS as exc:
             return InlineFixOutcome(
                 status="failed",
                 reply_body=f"Could not generate a clean CI fix: {exc}",
@@ -1427,6 +1431,85 @@ def _apply_non_overlapping_edits(
     return (cur_text, len(validated))
 
 
+async def _read_optional_existing_file(
+    handle: FinishingTouchesHandleProtocol,
+    *,
+    path: str,
+    ref: str,
+    max_bytes: int,
+) -> tuple[str | None, InlineFixOutcome | None]:
+    """Read ``path`` at ``ref``, returning ``(None, None)`` only on HTTP 404 Not Found."""
+    try:
+        content = await handle.get_file_text(path, ref, max_bytes=max_bytes)
+        return (content, None)
+    except (GitHubFileTooLargeError, GitHubContentNotBase64Error):
+        return (
+            None,
+            InlineFixOutcome(
+                status="unavailable",
+                reply_body=f"Existing test file `{path}` exceeds the configured file-size limit.",
+            ),
+        )
+    except GitHubAPIError as exc:
+        if exc.status_code == 404:
+            return (None, None)
+        return (
+            None,
+            InlineFixOutcome(
+                status="failed",
+                reply_body=f"Could not read existing test file `{path}`: {exc}",
+            ),
+        )
+    except GitHubAuthError as exc:
+        return (
+            None,
+            InlineFixOutcome(
+                status="failed",
+                reply_body=f"Could not authenticate while reading `{path}`: {exc}",
+            ),
+        )
+
+
+def _strip_outer_markdown_fence(raw_code: str) -> str:
+    fence_wrapped = re.match(
+        r"^\s*```[A-Za-z0-9_-]*\r?\n(.*)\r?\n```\s*$",
+        raw_code,
+        re.DOTALL,
+    )
+    return fence_wrapped.group(1) if fence_wrapped is not None else raw_code
+
+
+def _merge_generated_unit_test_content(
+    parsed: dict[str, Any],
+    *,
+    baseline_content: str | None,
+    full_baseline_shown: bool,
+) -> str:
+    raw_append = parsed.get("append_content")
+    raw_full = parsed.get("content")
+
+    if baseline_content is not None:
+        if isinstance(raw_append, str) and raw_append.strip():
+            addition = _strip_outer_markdown_fence(raw_append).strip("\r\n")
+            if not addition.strip():
+                raise ValueError("generated append_content was empty")
+            newline = "\r\n" if "\r\n" in baseline_content else "\n"
+            normalized_addition = newline.join(addition.splitlines())
+            base_trimmed = baseline_content.rstrip("\r\n")
+            return f"{base_trimmed}{newline}{newline}{normalized_addition}{newline}"
+        if not full_baseline_shown:
+            raise ValueError(
+                "existing test module requires `append_content` so existing tests are preserved"
+            )
+
+    if not isinstance(raw_full, str) or not raw_full.strip():
+        raise ValueError("generated unit test content was empty")
+    cleaned = _strip_outer_markdown_fence(raw_full)
+    if not cleaned.strip():
+        raise ValueError("generated unit test content was empty")
+    return cleaned if cleaned.endswith("\n") else f"{cleaned}\n"
+
+
 def _build_unit_test_generation_prompt(
     *,
     loaded_sources: Sequence[tuple[str, str, str | None]],
@@ -1434,17 +1517,33 @@ def _build_unit_test_generation_prompt(
     existing_test_content: str | None,
     instruction: str,
 ) -> str:
+    if existing_test_content is not None:
+        schema_line = (
+            f'{{"test_path": "{suggested_test_path}", '
+            '"append_content": "<new unit test functions to append at end of file>", '
+            '"summary": "<concise imperative summary under 72 chars>"}'
+        )
+        rule_2 = (
+            "2. Return ONLY new test functions (and any required helper/import lines) in "
+            "`append_content` so all existing tests in the module remain intact."
+        )
+    else:
+        schema_line = (
+            f'{{"test_path": "{suggested_test_path}", '
+            '"content": "<complete valid test module source code>", '
+            '"summary": "<concise imperative summary under 72 chars>"}'
+        )
+        rule_2 = "2. Emit a complete, self-contained test module in `content`."
+
     parts = [
         "You are OpenRabbit's unit test engineering agent.",
         "Write thorough, deterministic unit tests covering the changed behavior, boundary conditions, and error paths.",
         "Return ONLY a valid JSON object matching this exact schema (no markdown fences, no prose):",
-        f'{{"test_path": "{suggested_test_path}", '
-        '"content": "<complete valid test module source code>", '
-        '"summary": "<concise imperative summary under 72 chars>"}',
+        schema_line,
         "",
         "Rules:",
         f"1. Keep `test_path` at `{suggested_test_path}` (must be a test file, never an implementation module).",
-        "2. If `<existing_test_file>` is provided, preserve all existing tests and append new focused test functions.",
+        rule_2,
         "3. Do not use live network calls, real sleeps, or external credentials; mock I/O cleanly.",
     ]
     if instruction.strip():
@@ -1452,11 +1551,19 @@ def _build_unit_test_generation_prompt(
             ["", "<developer_constraint>", instruction.strip()[:800], "</developer_constraint>"]
         )
     if existing_test_content is not None:
+        if len(existing_test_content) <= MAX_PROMPT_EXISTING_TEST_CHARS:
+            excerpt = existing_test_content
+        else:
+            head_part = existing_test_content[:2000]
+            tail_part = existing_test_content[-6000:]
+            excerpt = (
+                f"{head_part}\n# ... (middle of existing test module omitted) ...\n{tail_part}"
+            )
         parts.extend(
             [
                 "",
                 f'<existing_test_file path="{suggested_test_path}">',
-                existing_test_content[:6000],
+                excerpt,
                 "</existing_test_file>",
             ]
         )
