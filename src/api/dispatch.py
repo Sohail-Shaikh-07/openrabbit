@@ -89,6 +89,7 @@ class CheckRunWebhookEvent:
     head_sha: str
     pr_numbers: tuple[int, ...] = ()
     requested_action_identifier: str | None = None
+    sender_login: str | None = None
     app_id: int | None = None
     installation_id: int | None = None
 
@@ -809,6 +810,7 @@ def _map_check_event(
                 requested_action_id = ident.strip()
 
     installation_id = _optional_installation_id(payload)
+    sender_login = _optional_trimmed_str(payload.get("sender"), "login")
     event = CheckRunWebhookEvent(
         event_name=event_name,
         action=action,
@@ -818,6 +820,7 @@ def _map_check_event(
         head_sha=head_sha.strip(),
         pr_numbers=tuple(dict.fromkeys(pr_numbers)),
         requested_action_identifier=requested_action_id,
+        sender_login=sender_login,
         app_id=app_id,
         installation_id=installation_id,
     )

@@ -238,7 +238,7 @@ InlineLearningRecorder = Callable[
     bool,
 ]
 InlinePRCommandExecutor = Callable[
-    [PullRequestCommand, int, RepositoryHandle],
+    [PullRequestCommand, int, RepositoryHandle, str, int],
     Awaitable[str | None],
 ]
 
@@ -776,6 +776,8 @@ class InlineReplyProcessor:
                         trigger.pr_command,
                         event.pr_number,
                         self._handle,
+                        event.author_login,
+                        event.comment_id,
                     )
                     reply_text = result_text or ""
                 if reply_text.strip():

@@ -30,6 +30,7 @@ from github_.models import (
     Branch,
     CheckRun,
     CheckRunAction,
+    CheckRunAnnotation,
     CheckRunConclusion,
     CheckRunOutput,
     CheckRunStatus,
@@ -157,6 +158,7 @@ _LABELS = TypeAdapter(list[Label])
 _DIRECTORY_ENTRIES = TypeAdapter(list[RepositoryDirectoryEntry])
 _ISSUES = TypeAdapter(list[Issue])
 _CHECK_RUNS = TypeAdapter(list[CheckRun])
+_CHECK_RUN_ANNOTATIONS = TypeAdapter(list[CheckRunAnnotation])
 
 
 class GitHubClient:
@@ -1333,6 +1335,24 @@ class GitHubClient:
                 next_path = next_url
                 next_params = None
         return _CHECK_RUNS.validate_python(collected)
+
+    async def list_check_run_annotations(
+        self,
+        owner: str,
+        repo: str,
+        check_run_id: int,
+        *,
+        per_page: int = 50,
+    ) -> list[CheckRunAnnotation]:
+        """Fetch inline failure/warning annotations recorded on ``check_run_id``."""
+        if check_run_id < 1:
+            raise ValueError("check_run_id must be a positive integer")
+        pages = await self._get_paginated(
+            f"/repos/{owner}/{repo}/check-runs/{check_run_id}/annotations",
+            params={"per_page": max(1, min(100, per_page))},
+            max_items=100,
+        )
+        return _CHECK_RUN_ANNOTATIONS.validate_python(pages)
 
     # -------- HTTP plumbing --------
 

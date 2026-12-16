@@ -15,6 +15,7 @@ from github_.client import GitHubClient
 from github_.models import (
     Branch,
     CheckRun,
+    CheckRunAnnotation,
     CombinedCommitStatus,
     Issue,
     IssueComment,
@@ -167,6 +168,19 @@ class RepositoryHandle:
             self.repo,
             ref,
             check_name=check_name,
+            per_page=per_page,
+        )
+
+    async def list_check_run_annotations(
+        self,
+        check_run_id: int,
+        *,
+        per_page: int = 50,
+    ) -> list[CheckRunAnnotation]:
+        return await self.client.list_check_run_annotations(
+            self.owner,
+            self.repo,
+            check_run_id,
             per_page=per_page,
         )
 

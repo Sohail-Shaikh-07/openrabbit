@@ -15,6 +15,7 @@ from api import (
 )
 from cli.commands.start import (
     build_workspace_approvability_thread_handler,
+    build_workspace_check_run_handler,
     build_workspace_inline_reply_handler,
     build_workspace_review_handler,
 )
@@ -67,12 +68,18 @@ def run_server(settings: Settings, *, host: str, port: int) -> None:
             handle=handle,
             workspace=workspace,
         )
+        check_run_handler = build_workspace_check_run_handler(
+            settings,
+            handle=handle,
+            workspace=workspace,
+        )
         dispatcher = WebhookEventDispatcher(
             expected_repository=target_repository,
             handle=handle,
             handler=handler,
             on_review_comment_event=inline_reply_handler,
             on_review_thread_event=thread_handler,
+            on_check_run_event=check_run_handler,
         )
         try:
             delivery_store = SQLiteDeliveryStateStore(delivery_state_path(workspace))

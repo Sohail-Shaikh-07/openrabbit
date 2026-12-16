@@ -32,6 +32,9 @@ from github_.auto_assign import (
     select_codeowners_reviewers,
 )
 from github_.check_runs import (
+    ACTION_ID_FIX_CI,
+    ACTION_ID_GENERATE_DOCSTRINGS,
+    ACTION_ID_GENERATE_TESTS,
     CHECK_NAME_APPROVABILITY,
     CHECK_NAME_CORRECTNESS,
     CHECK_NAME_SECURITY_QUALITY,
@@ -41,6 +44,7 @@ from github_.check_runs import (
     build_approvability_check_spec,
     build_correctness_check_spec,
     build_custom_agent_check_spec,
+    build_finishing_touch_actions,
     build_security_quality_check_spec,
     diagnostic_to_annotation,
     finding_to_annotation,
@@ -202,6 +206,9 @@ from github_.webhooks import (
 )
 
 __all__ = [
+    "ACTION_ID_FIX_CI",
+    "ACTION_ID_GENERATE_DOCSTRINGS",
+    "ACTION_ID_GENERATE_TESTS",
     "CHECK_NAME_APPROVABILITY",
     "CHECK_NAME_CORRECTNESS",
     "CHECK_NAME_SECURITY_QUALITY",
@@ -334,6 +341,7 @@ __all__ = [
     "build_contextual_thread_question",
     "build_correctness_check_spec",
     "build_custom_agent_check_spec",
+    "build_finishing_touch_actions",
     "build_github_app_manifest",
     "build_security_quality_check_spec",
     "build_walkthrough_v2",

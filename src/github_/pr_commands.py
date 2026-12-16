@@ -21,6 +21,9 @@ CommandKind = Literal[
     "summary",
     "configuration",
     "learn",
+    "test",
+    "docstrings",
+    "fix_ci",
 ]
 
 _COMMAND_RE = re.compile(r"^\s*(?:/|@)openrabbit(?:\s+(.+?))?\s*$", re.IGNORECASE | re.DOTALL)
@@ -364,6 +367,28 @@ def parse_openrabbit_command(body: str) -> PullRequestCommand | None:
         instruction = raw[6:].strip()
         if instruction:
             return PullRequestCommand(kind="learn", instruction=instruction)
+
+    tokens = raw.split()
+    if tokens:
+        tok0 = tokens[0].lower()
+        rest1 = raw[len(tokens[0]) :].strip()
+        if tok0 in {"test", "tests", "generate-tests", "unit-tests"}:
+            return PullRequestCommand(kind="test", instruction=rest1)
+        if tok0 in {"docstring", "docstrings", "generate-docstrings"}:
+            return PullRequestCommand(kind="docstrings", instruction=rest1)
+        if tok0 in {"fix-ci", "fix_ci"}:
+            return PullRequestCommand(kind="fix_ci", instruction=rest1)
+        if len(tokens) >= 2:
+            tok1 = tokens[1].lower()
+            two_word_prefix = re.match(r"^\S+\s+\S+", raw)
+            rest2 = raw[two_word_prefix.end() :].strip() if two_word_prefix else ""
+            if (tok0, tok1) in {("generate", "test"), ("generate", "tests")}:
+                return PullRequestCommand(kind="test", instruction=rest2)
+            if (tok0, tok1) in {("generate", "docstring"), ("generate", "docstrings")}:
+                return PullRequestCommand(kind="docstrings", instruction=rest2)
+            if (tok0, tok1) == ("fix", "ci"):
+                return PullRequestCommand(kind="fix_ci", instruction=rest2)
+
     return None
 
 

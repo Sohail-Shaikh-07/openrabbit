@@ -13,8 +13,12 @@ import time
 from collections.abc import Awaitable, Callable
 from io import StringIO
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
+from agents.finishing_touches import (
+    FinishingTouchesAgent,
+    build_finishing_touches_agent,
+)
 from agents.fix_agent import build_sandboxed_fix_handler
 from cli.commands.daemon import (
     clear_daemon_state,
@@ -131,10 +135,12 @@ def build_review_handler(
     settings: Settings,
     *,
     env: dict[str, str] | None = None,
+    workspace: Path | None = None,
     review_runner: ReviewRunner | None = None,
     improve_runner: ImproveRunner | None = None,
     ask_runner: AskRunner | None = None,
     describe_runner: DescribeRunner | None = None,
+    finishing_touches_agent: FinishingTouchesAgent | None = None,
     command_store: CommandStateStore | None = None,
     issue_comment_publisher: IssueCommentPublisher | None = None,
 ) -> Callable[[PollEvent, RepositoryHandle], Awaitable[None]]:
@@ -188,11 +194,13 @@ def build_review_handler(
                     event=event,
                     handle=handle,
                     env=env,
+                    workspace=workspace,
                     command_store=commands,
                     review_runner=review,
                     improve_runner=improve,
                     ask_runner=ask,
                     describe_runner=describe,
+                    finishing_touches_agent=finishing_touches_agent,
                     issue_comment_publisher=issue_comment_publisher,
                 )
                 if not handled:
@@ -321,6 +329,7 @@ def build_workspace_review_handler(
     improve_runner: ImproveRunner | None = None,
     ask_runner: AskRunner | None = None,
     describe_runner: DescribeRunner | None = None,
+    finishing_touches_agent: FinishingTouchesAgent | None = None,
     issue_comment_publisher: IssueCommentPublisher | None = None,
 ) -> Callable[[PollEvent, RepositoryHandle], Awaitable[None]]:
     """Build the shared review handler with workspace-persistent command state."""
@@ -328,10 +337,12 @@ def build_workspace_review_handler(
     return build_review_handler(
         settings,
         env=env,
+        workspace=workspace,
         review_runner=review_runner,
         improve_runner=improve_runner,
         ask_runner=ask_runner,
         describe_runner=describe_runner,
+        finishing_touches_agent=finishing_touches_agent,
         command_store=FileCommandStateStore(command_state_path),
         issue_comment_publisher=issue_comment_publisher,
     )
@@ -345,6 +356,7 @@ def build_inline_reply_processor(
     workspace: Path | None = None,
     command_store: CommandStateStore | None = None,
     fix_handler: InlineFixHandler | None = None,
+    finishing_touches_agent: FinishingTouchesAgent | None = None,
     review_runner: ReviewRunner | None = None,
     improve_runner: ImproveRunner | None = None,
     ask_runner: AskRunner | None = None,
@@ -356,6 +368,11 @@ def build_inline_reply_processor(
     ask = ask_runner or _run_manual_ask
     describe = describe_runner or _run_manual_describe
     resolved_fix_handler = fix_handler or build_sandboxed_fix_handler(
+        settings,
+        env=env,
+        workspace=workspace,
+    )
+    resolved_finishing = finishing_touches_agent or build_finishing_touches_agent(
         settings,
         env=env,
         workspace=workspace,
@@ -396,6 +413,8 @@ def build_inline_reply_processor(
         command: PullRequestCommand,
         pr_number: int,
         repo_handle: RepositoryHandle,
+        author_login: str = "",
+        comment_id: int = 0,
     ) -> str | None:
         if command.kind == "review":
             await review(
@@ -442,6 +461,16 @@ def build_inline_reply_processor(
             return "Updated the OpenRabbit pull request summary."
         if command.kind == "configuration":
             return _format_configuration_reply(settings, repo=repo_handle.full_name)
+        if command.kind in ("test", "docstrings", "fix_ci"):
+            outcome = await resolved_finishing.execute_command(
+                command.kind,
+                handle=repo_handle,
+                pr_number=pr_number,
+                requested_by=author_login,
+                trigger_id=comment_id or "inline",
+                instruction=command.instruction,
+            )
+            return outcome.reply_body
         return None
 
     return InlineReplyProcessor(
@@ -461,6 +490,7 @@ def build_workspace_inline_reply_handler(
     workspace: Path,
     env: dict[str, str] | None = None,
     fix_handler: InlineFixHandler | None = None,
+    finishing_touches_agent: FinishingTouchesAgent | None = None,
     review_runner: ReviewRunner | None = None,
     improve_runner: ImproveRunner | None = None,
     ask_runner: AskRunner | None = None,
@@ -475,6 +505,7 @@ def build_workspace_inline_reply_handler(
         workspace=workspace,
         command_store=FileCommandStateStore(command_state_path),
         fix_handler=fix_handler,
+        finishing_touches_agent=finishing_touches_agent,
         review_runner=review_runner,
         improve_runner=improve_runner,
         ask_runner=ask_runner,
@@ -513,6 +544,85 @@ def build_workspace_approvability_thread_handler(
         await runner.handle_review_thread_event(event, handle=handle)
 
     return _on_thread_event
+
+
+class CheckRunActionEventLike(Protocol):
+    """Structural protocol satisfied by ``api.dispatch.CheckRunWebhookEvent``."""
+
+    @property
+    def action(self) -> str: ...
+
+    @property
+    def target_id(self) -> int: ...
+
+    @property
+    def pr_numbers(self) -> tuple[int, ...]: ...
+
+    @property
+    def requested_action_identifier(self) -> str | None: ...
+
+    @property
+    def sender_login(self) -> str | None: ...
+
+
+def build_workspace_check_run_handler(
+    settings: Settings,
+    *,
+    handle: RepositoryHandle,
+    workspace: Path,
+    env: dict[str, str] | None = None,
+    finishing_touches_agent: FinishingTouchesAgent | None = None,
+    review_runner: ReviewRunner | None = None,
+) -> Callable[[CheckRunActionEventLike], Awaitable[None]]:
+    """Build a ``check_run`` / ``check_suite`` webhook handler for action buttons and re-runs."""
+    finishing = finishing_touches_agent or build_finishing_touches_agent(
+        settings,
+        env=env,
+        workspace=workspace,
+    )
+    review = review_runner or _run_manual_review
+    command_store = FileCommandStateStore(workspace / STATE_SUBDIR / COMMAND_STATE_FILENAME)
+
+    async def _on_check_run_event(event: CheckRunActionEventLike) -> None:
+        if not event.pr_numbers:
+            return
+        pr_number = event.pr_numbers[0]
+        state = command_store.load()
+        if state.is_ignored(pr_number) or state.is_paused(pr_number):
+            return
+
+        if event.action == "requested_action" and event.requested_action_identifier:
+            sender = (event.sender_login or "").strip()
+            if not sender:
+                _log.warning(
+                    "start.check_run_action_missing_sender",
+                    repo=handle.full_name,
+                    pr=pr_number,
+                    action_id=event.requested_action_identifier,
+                )
+                return
+            outcome = await finishing.execute_check_run_action(
+                event.requested_action_identifier,
+                handle=handle,
+                pr_number=pr_number,
+                requested_by=sender,
+                trigger_id=event.target_id,
+            )
+            if outcome is not None and outcome.reply_body.strip():
+                await handle.create_issue_comment(pr_number, body=outcome.reply_body)
+            return
+
+        if event.action in {"rerequested", "requested"}:
+            await review(
+                settings,
+                number=pr_number,
+                repo=handle.full_name,
+                env=env,
+                dry_run=False,
+                mode="incremental",
+            )
+
+    return _on_check_run_event
 
 
 def _cooldown_remaining(
@@ -570,11 +680,13 @@ async def _handle_pr_commands(
     event: PollEvent,
     handle: RepositoryHandle,
     env: dict[str, str] | None,
+    workspace: Path | None = None,
     command_store: CommandStateStore,
     review_runner: ReviewRunner,
     improve_runner: ImproveRunner,
     ask_runner: AskRunner,
     describe_runner: DescribeRunner,
+    finishing_touches_agent: FinishingTouchesAgent | None = None,
     issue_comment_publisher: IssueCommentPublisher | None,
 ) -> bool:
     state = command_store.load()
@@ -686,6 +798,26 @@ async def _handle_pr_commands(
                     instruction=command.instruction,
                     comment=comment,
                 )
+            elif command.kind in ("test", "docstrings", "fix_ci"):
+                finishing = finishing_touches_agent or build_finishing_touches_agent(
+                    settings,
+                    env=env,
+                    workspace=workspace,
+                )
+                outcome = await finishing.execute_command(
+                    command.kind,
+                    handle=handle,
+                    pr_number=event.number,
+                    requested_by=comment.user.login,
+                    trigger_id=comment.id,
+                    instruction=command.instruction,
+                )
+                await _publish_plain_reply(
+                    handle,
+                    pr_number=event.number,
+                    body=outcome.reply_body,
+                    publisher=issue_comment_publisher,
+                )
         except Exception as exc:
             state = state.record_comment_failure(event.number, comment.id)
             attempts = state.failure_attempts(event.number, comment.id)
@@ -764,6 +896,21 @@ def _record_learning(
     return True
 
 
+async def _publish_plain_reply(
+    handle: RepositoryHandle,
+    *,
+    pr_number: int,
+    body: str,
+    publisher: IssueCommentPublisher | None,
+) -> None:
+    if not body.strip():
+        return
+    if publisher is not None:
+        await publisher(pr_number=pr_number, body=body)
+        return
+    await handle.create_issue_comment(pr_number, body=body)
+
+
 async def _publish_ask_reply(
     handle: RepositoryHandle,
     *,
@@ -771,11 +918,12 @@ async def _publish_ask_reply(
     summary: dict[str, object],
     publisher: IssueCommentPublisher | None,
 ) -> None:
-    body = _format_ask_reply(summary)
-    if publisher is not None:
-        await publisher(pr_number=pr_number, body=body)
-        return
-    await handle.create_issue_comment(pr_number, body=body)
+    await _publish_plain_reply(
+        handle,
+        pr_number=pr_number,
+        body=_format_ask_reply(summary),
+        publisher=publisher,
+    )
 
 
 async def _publish_summary_reply(
@@ -800,11 +948,12 @@ async def _publish_configuration_reply(
     pr_number: int,
     publisher: IssueCommentPublisher | None,
 ) -> None:
-    body = _format_configuration_reply(settings, repo=handle.full_name)
-    if publisher is not None:
-        await publisher(pr_number=pr_number, body=body)
-        return
-    await handle.create_issue_comment(pr_number, body=body)
+    await _publish_plain_reply(
+        handle,
+        pr_number=pr_number,
+        body=_format_configuration_reply(settings, repo=handle.full_name),
+        publisher=publisher,
+    )
 
 
 def _format_ask_reply(summary: dict[str, object]) -> str:
