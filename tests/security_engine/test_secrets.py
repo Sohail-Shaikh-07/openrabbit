@@ -542,3 +542,71 @@ def test_redact_secrets_in_text_scrubs_pem_blocks_jwt_aws_generic_and_bearer() -
     assert bearer_val not in scrubbed_mixed
     assert "SHARED_SECRET =" in scrubbed_mixed
     assert "Authorization: Bearer " in scrubbed_mixed
+
+
+def test_dotfile_paths_and_dot_globs_preserved() -> None:
+    pat = _synthetic_github_pat()
+    detections = scan_text_secrets("./.env.production", f"GH_TOKEN={pat}\n")
+    assert len(detections) == 1
+    assert detections[0].file == ".env.production"
+
+    workflow_detections = scan_text_secrets(
+        ".github/workflows/deploy.yml",
+        f"GH_TOKEN: {pat}\n",
+    )
+    assert len(workflow_detections) == 1
+    assert workflow_detections[0].file == ".github/workflows/deploy.yml"
+
+    excluded_cfg = SecretScanConfig(excluded_globs=(".env.*",))
+    assert scan_text_secrets(".env.production", f"GH_TOKEN={pat}\n", config=excluded_cfg) == []
+
+
+def test_long_128_char_hex_api_key_detected_and_redacted() -> None:
+    hex_128 = (
+        "9f86d081884c7d659a2feaa0c55ad015"
+        "a3bf4f1b2b0b822cd15d6c15b0f00a08"
+        "4b227777d4dd1fc61c6f884f48641d02"
+        "b4d121d3fd328cb08b5531fcacdabf8a"
+    )
+    assert len(hex_128) == 128
+
+    detections = scan_text_secrets("src/client.py", f'API_KEY = "{hex_128}"\n')
+    assert len(detections) == 1
+    assert detections[0].rule.rule_id == "SEC013"
+
+    scrubbed = redact_secrets_in_text(f'Leaked assignment API_KEY = "{hex_128}" in log')
+    assert hex_128 not in scrubbed
+
+
+def test_credential_after_pem_end_marker_on_same_line_is_detected() -> None:
+    pat = _synthetic_github_pat()
+    content = "\n".join(
+        [
+            _synthetic_pem_header("EC "),
+            "MHcCAQEEIK9m4T7v2X8k3P6r5W1z0N7j2H8b5L3d6F9g1Y4c2M8poAoGCCqGSM49",
+            f'{_synthetic_pem_footer("EC ")}; FALLBACK_TOKEN = "{pat}"',
+        ]
+    )
+
+    detections = scan_text_secrets("src/crypto.py", content)
+    assert [(d.rule.rule_id, d.line) for d in detections] == [
+        ("SEC004", 1),
+        ("SEC001", 3),
+    ]
+
+
+def test_production_db_hosts_starting_with_db_or_postgres_in_markdown_are_detected() -> None:
+    prod_pass = "P9x!mK4vR8zQ2wL7"
+    md_content = "\n".join(
+        [
+            f"Prod DSN: postgresql://app:{prod_pass}@postgres-prod.rds.amazonaws.com:5432/main",
+            f"Replica: postgresql://app:{prod_pass}@db.prod.internal:5432/main",
+            f"Compose local: postgresql://app:{prod_pass}@postgres:5432/dev",
+        ]
+    )
+
+    detections = scan_text_secrets("docs/runbook.md", md_content)
+    assert [(d.rule.rule_id, d.line) for d in detections] == [
+        ("SEC011", 1),
+        ("SEC011", 2),
+    ]

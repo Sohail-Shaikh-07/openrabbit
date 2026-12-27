@@ -782,8 +782,39 @@ def _secret_fingerprint(rule_id: str, file_path: str, raw_secret: str) -> str:
     return digest[:16]
 
 
+_LOCAL_CONTAINER_HOSTNAMES: frozenset[str] = frozenset(
+    {
+        "localhost",
+        "127.0.0.1",
+        "0.0.0.0",
+        "::1",
+        "postgres",
+        "redis",
+        "mysql",
+        "mariadb",
+        "mongodb",
+        "mongo",
+        "rabbitmq",
+        "db",
+    }
+)
+
+
+def _extract_uri_hostname(host_port: str) -> str:
+    cleaned = host_port.strip().lower()
+    if cleaned.startswith("["):
+        end_bracket = cleaned.find("]")
+        if end_bracket != -1:
+            return cleaned[1:end_bracket]
+    return cleaned.split(":", 1)[0]
+
+
 def _normalize_repo_path(file_path: str) -> str:
-    return file_path.replace("\\", "/").lstrip("./")
+    normalized = file_path.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    normalized = normalized.lstrip("/")
+    return "" if normalized == "." else normalized
 
 
 def _is_lockfile_path(file_path: str) -> bool:
@@ -833,7 +864,9 @@ def _has_placeholder_marker(value: str) -> bool:
     lowered = value.lower()
     if any(marker in lowered for marker in _PLACEHOLDER_SUBSTRINGS):
         return True
-    return len(value) >= 16 and (len(set(value)) / len(value)) < 0.25
+    return len(value) >= 16 and (
+        max(Counter(value).values()) / len(value) > 0.5 or len(set(value)) <= 4
+    )
 
 
 def _is_valid_aws_access_key(token: str) -> bool:
@@ -1010,21 +1043,23 @@ class SecretScanner:
             )
             stripped_line = bounded_line.strip()
 
+            occupied_spans: list[tuple[int, int]] = []
+
             # Maintain PEM private-key block state so base64 armor lines inside a
             # multiline key block do not emit duplicate high-entropy alerts, while
             # automatically resetting on END markers or non-contiguous diff hunks.
             if in_pem_block:
-                if _PEM_END_RE.search(bounded_line):
+                end_match = _PEM_END_RE.search(bounded_line)
+                if end_match is not None:
                     in_pem_block = False
-                    continue
-                if line_number == last_pem_line_number + 1 and (
+                    occupied_spans.append((0, end_match.end()))
+                elif line_number == last_pem_line_number + 1 and (
                     not stripped_line or _PEM_BODY_LINE_RE.match(stripped_line) is not None
                 ):
                     last_pem_line_number = line_number
                     continue
-                in_pem_block = False
-
-            occupied_spans: list[tuple[int, int]] = []
+                else:
+                    in_pem_block = False
 
             # 1. PEM Private Key Header (SEC004)
             pem_match = _PEM_BEGIN_RE.search(bounded_line)
@@ -1135,10 +1170,8 @@ class SecretScanner:
                 if not _is_actionable_uri_password(password):
                     continue
                 if is_test_or_example and not self._config.scan_tests_generic_entropy:
-                    host = match.group("host").lower()
-                    if host.startswith(
-                        ("localhost", "127.0.0.1", "0.0.0.0", "postgres", "redis", "mysql", "db")
-                    ):
+                    hostname = _extract_uri_hostname(match.group("host"))
+                    if hostname in _LOCAL_CONTAINER_HOSTNAMES:
                         continue
                 full_uri = match.group(0)
                 occupied_spans.append(span)
