@@ -4,6 +4,8 @@ All notable changes to OpenRabbit are documented in this file.
 
 ## Unreleased
 
+- Added deterministic PR Secret and Credential Scanner (`security_engine.secrets`, `security_engine.models`, `security_engine.diff_utils`) combining structured token rules (`SEC001` through `SEC013`: GitHub PAT/App tokens, AWS Access/Secret keys, PEM/OpenSSH/PGP private key blocks, OpenAI/Anthropic/Google API keys, live Stripe keys, Slack tokens/webhooks, registry/platform tokens, credentialed connection URIs, signed JWTs, and generic high-entropy secret assignments) with Shannon entropy scoring, CWE-798 / OWASP Top 10 / SOC2 compliance metadata, false-positive filters, secret redaction (`redact_secret`, `redact_secrets_in_text`), `ToolRunResult` Check Run gate packaging, and `SecurityAgent` / `SelfReflectionCritic` integration (`OP-197`).
+
 ## v2.2.0 - 2026-12-16
 
 OpenRabbit v2.2.0 ships Macroscope Governance, Approvability, Central Policy Repo Inheritance, Auto-Assign Human Reviewer, Sandboxed Fix PRs with Green-CI Auto-Merge, and Finishing Touches commands: Markdown Check Run Agents (`.openrabbit/check-run-agents/**/*.md`), Approvability Policy Engine (`.openrabbit/approvability.md`, Preview Mode, and thread-resolution auto-rerun), Central Policy Repo cascade with template variables, 5-tier Workspace/Policy/Repo/Personal settings resolution, full PR eligibility and Magic Detection-Mode Labels, `CODEOWNERS` + commit-history Auto-Assign Reviewer, Sandboxed Fix Agent (`"fix it for me"` stacked Fix PRs + Auto-Merge on green CI), and `/openrabbit test`, `/openrabbit docstrings`, and `/openrabbit fix-ci`.

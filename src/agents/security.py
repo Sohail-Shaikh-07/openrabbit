@@ -9,7 +9,9 @@ into structured :class:`~agents.models.Finding` objects.
 from __future__ import annotations
 
 import logging
+import re
 import time
+from dataclasses import replace
 
 from agents.base import BaseReviewAgent
 from agents.llm import (
@@ -28,8 +30,12 @@ from agents.prompting import (
     format_changed_line_evidence,
     format_prompt_diff,
 )
+from security_engine.diff_utils import extract_added_lines, extract_file_path
+from security_engine.secrets import redact_secrets_in_text, scan_pr_secrets
 
 logger = logging.getLogger(__name__)
+
+_SECRET_RULE_TAG_RE = re.compile(r"\[(SEC\d{3})\]")
 
 _PROMPT_TEMPLATE = """You are OpenRabbit's security review agent. Review the pull request like a senior application security engineer protecting a private production codebase.
 
@@ -81,12 +87,14 @@ class SecurityAgent(BaseReviewAgent):
 
     async def run(self, state: ReviewState) -> AgentResult:
         started = time.monotonic()
-        findings: list[Finding] = []
+        pr_payload = state.get("pr_payload")
+        preflight_findings = _detect_preflight_findings(pr_payload)
+        model_findings: list[Finding] = []
 
         try:
-            diff = format_prompt_diff(state.get("pr_payload"))
+            diff = format_prompt_diff(pr_payload)
             project_context = collect_context(state, "security")
-            changed_line_evidence = format_changed_line_evidence(state.get("pr_payload"))
+            changed_line_evidence = format_changed_line_evidence(pr_payload)
             prompt = _PROMPT_TEMPLATE.format(
                 diff=diff,
                 project_context=project_context,
@@ -96,18 +104,16 @@ class SecurityAgent(BaseReviewAgent):
                 json_contract=JSON_RESPONSE_CONTRACT,
             )
             raw = await self._client.generate(prompt)
-            model_findings = parse_findings(raw, "security")
-            model_findings = _filter_unsupported_model_findings(
-                model_findings,
-                state.get("pr_payload"),
-            )
-            model_findings = _deduplicate_security_findings(model_findings)
-            preflight_findings = _detect_preflight_findings(state.get("pr_payload"))
-            findings = _deduplicate_security_findings(
-                _merge_preflight_findings(model_findings, preflight_findings)
-            )
+            parsed = parse_findings(raw, "security")
+            scrubbed = [_scrub_finding_secrets(item) for item in parsed]
+            filtered = _filter_unsupported_model_findings(scrubbed, pr_payload)
+            model_findings = _deduplicate_security_findings(filtered)
         except Exception:
-            logger.exception("SecurityAgent failed to complete review")
+            logger.exception("SecurityAgent failed to complete LLM review; using preflight checks")
+
+        findings = _deduplicate_security_findings(
+            _merge_preflight_findings(model_findings, preflight_findings)
+        )
 
         return AgentResult(
             agent=self.name,
@@ -117,8 +123,18 @@ class SecurityAgent(BaseReviewAgent):
         )
 
 
+def _scrub_finding_secrets(finding: Finding) -> Finding:
+    return replace(
+        finding,
+        title=redact_secrets_in_text(finding.title),
+        reason=redact_secrets_in_text(finding.reason),
+        suggestion=redact_secrets_in_text(finding.suggestion),
+        fix=redact_secrets_in_text(finding.fix),
+    )
+
+
 def _detect_preflight_findings(pr_payload: object) -> list[Finding]:
-    findings: list[Finding] = []
+    findings: list[Finding] = [detection.to_finding() for detection in scan_pr_secrets(pr_payload)]
     files = getattr(pr_payload, "files", None)
     if not isinstance(files, list):
         return findings
@@ -127,7 +143,8 @@ def _detect_preflight_findings(pr_payload: object) -> list[Finding]:
         if bool(getattr(file_, "is_binary", False)):
             continue
 
-        changed_lines = _changed_lines(file_)
+        file_path = extract_file_path(file_)
+        changed_lines = extract_added_lines(file_)
         raw_sql = _first_raw_sql_line(changed_lines)
         if raw_sql is not None:
             line_number, _ = raw_sql
@@ -135,7 +152,7 @@ def _detect_preflight_findings(pr_payload: object) -> list[Finding]:
                 Finding(
                     severity=Severity.high,
                     category="security",
-                    file=_file_path(file_),
+                    file=file_path,
                     line=line_number,
                     confidence=0.92,
                     title="Raw SQL construction from changed input",
@@ -155,7 +172,7 @@ def _detect_preflight_findings(pr_payload: object) -> list[Finding]:
                 Finding(
                     severity=Severity.high,
                     category="security",
-                    file=_file_path(file_),
+                    file=file_path,
                     line=line_number,
                     confidence=0.90,
                     title="Admin route lacks an authorization check",
@@ -169,30 +186,6 @@ def _detect_preflight_findings(pr_payload: object) -> list[Finding]:
             )
 
     return findings
-
-
-def _changed_lines(file_: object) -> list[tuple[int, str]]:
-    additions: list[tuple[int, str]] = []
-    hunks = getattr(file_, "hunks", None)
-    if not isinstance(hunks, list):
-        return additions
-
-    for hunk in hunks:
-        new_line = int(getattr(hunk, "new_start", 0) or 0)
-        hunk_lines = getattr(hunk, "lines", None)
-        if not isinstance(hunk_lines, list):
-            continue
-
-        for line in hunk_lines:
-            kind = getattr(line, "kind", "")
-            text = str(getattr(line, "text", ""))
-            if kind == "addition":
-                additions.append((new_line, text))
-                new_line += 1
-            elif kind == "context":
-                new_line += 1
-
-    return additions
 
 
 def _first_raw_sql_line(changed_lines: list[tuple[int, str]]) -> tuple[int, str] | None:
@@ -249,17 +242,29 @@ def _admin_route_without_authorization(
     return None
 
 
-def _file_path(file_: object) -> str:
-    return str(getattr(file_, "path", "") or getattr(getattr(file_, "file", None), "filename", ""))
+def _extract_secret_rule_tag(finding: Finding) -> str | None:
+    match = _SECRET_RULE_TAG_RE.search(finding.title)
+    return match.group(1) if match is not None else None
 
 
 def _merge_preflight_findings(
     model_findings: list[Finding],
     preflight_findings: list[Finding],
 ) -> list[Finding]:
-    merged = list(model_findings)
-    for preflight in preflight_findings:
-        if any(_same_security_issue(preflight, model) for model in model_findings):
+    deterministic_secrets = [
+        item for item in preflight_findings if _extract_secret_rule_tag(item) is not None
+    ]
+    other_preflight = [
+        item for item in preflight_findings if _extract_secret_rule_tag(item) is None
+    ]
+
+    merged: list[Finding] = list(deterministic_secrets)
+    for model in model_findings:
+        if any(_same_security_issue(model, secret) for secret in deterministic_secrets):
+            continue
+        merged.append(model)
+    for preflight in other_preflight:
+        if any(_same_security_issue(preflight, existing) for existing in merged):
             continue
         merged.append(preflight)
     return merged
@@ -301,7 +306,7 @@ def _changed_lines_by_file(pr_payload: object) -> dict[str, list[tuple[int, str]
     for file_ in files:
         if bool(getattr(file_, "is_binary", False)):
             continue
-        result[_file_path(file_)] = _changed_lines(file_)
+        result[extract_file_path(file_)] = extract_added_lines(file_)
     return result
 
 
@@ -317,13 +322,42 @@ def _has_raw_sql_sink_near(changed_lines: list[tuple[int, str]], line_number: in
 def _same_security_issue(a: Finding, b: Finding) -> bool:
     if a.file != b.file:
         return False
+
+    a_tag = _extract_secret_rule_tag(a)
+    b_tag = _extract_secret_rule_tag(b)
+    if a_tag is not None and b_tag is not None:
+        return a.line == b.line and a_tag == b_tag and a.reason == b.reason
+
+    a_kind = _issue_kind(a)
+    b_kind = _issue_kind(b)
+    if a_kind == "hardcoded_secret" or b_kind == "hardcoded_secret":
+        return a_kind == b_kind and a.line == b.line
+
     if abs(a.line - b.line) > 15:
         return False
-    return _issue_kind(a) == _issue_kind(b)
+    return a_kind == b_kind
 
 
 def _issue_kind(finding: Finding) -> str:
+    if _extract_secret_rule_tag(finding) is not None:
+        return "hardcoded_secret"
     text = f"{finding.title} {finding.reason} {finding.suggestion}".lower()
+    if any(
+        marker in text
+        for marker in (
+            "hardcoded secret",
+            "hardcoded token",
+            "hardcoded api key",
+            "hardcoded password",
+            "hardcoded credential",
+            "private key",
+            "committed secret",
+            "committed credential",
+            "leaked token",
+            "cwe-798",
+        )
+    ):
+        return "hardcoded_secret"
     if "sql" in text or "injection" in text or "raw query" in text:
         return "sql_injection"
     if "admin" in text or "authorization" in text or "permission" in text or "privilege" in text:

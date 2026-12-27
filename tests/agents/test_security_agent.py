@@ -670,3 +670,68 @@ async def test_security_agent_result_has_execution_time() -> None:
 
 def test_confidence_threshold_is_at_least_seventy_percent() -> None:
     assert CONFIDENCE_THRESHOLD >= 0.70
+
+
+@pytest.mark.asyncio
+async def test_security_agent_surfaces_deterministic_secret_even_when_llm_fails() -> None:
+    agent = SecurityAgent()
+    state = _make_state()
+    leaked_pat = "".join(["gh", "p_", "K9m2P7v4R8t1W6y3Z0x5C8n2J5q1L4h7B3d9"])
+    pr = state["pr_payload"]
+    pr.files = [
+        _parsed_file(
+            "src/settings.py",
+            [
+                Hunk(
+                    old_start=12,
+                    old_lines=0,
+                    new_start=12,
+                    new_lines=1,
+                    lines=[
+                        DiffLine(kind="addition", text=f'GITHUB_TOKEN = "{leaked_pat}"'),
+                    ],
+                )
+            ],
+        )
+    ]
+
+    with patch.object(agent, "_client") as mock_client:
+        mock_client.generate = AsyncMock(side_effect=OSError("ollama offline"))
+        result = await agent.run(state)
+
+    assert len(result.findings) == 1
+    finding = result.findings[0]
+    assert "[SEC001]" in finding.title
+    assert finding.severity == Severity.critical
+    assert finding.line == 12
+    assert leaked_pat not in finding.reason
+    assert "CWE-798" in finding.reason
+
+
+@pytest.mark.asyncio
+async def test_security_agent_scrubs_raw_secrets_echoed_by_llm() -> None:
+    agent = SecurityAgent()
+    state = _make_state()
+    echoed_key = "".join(["sk", "-proj-", "Q9m4T7v2X8k3P6r5W1z0N7j2H8b5L3d6F9g1Y4c2"])
+    llm_payload = _llm_response(
+        [
+            {
+                "severity": "high",
+                "file": "src/logger.py",
+                "line": 25,
+                "confidence": 0.91,
+                "title": "Sensitive header logged",
+                "reason": f"Debug log prints credential {echoed_key} to stdout.",
+                "suggestion": "Mask Authorization headers before logging.",
+                "fix": "",
+            }
+        ]
+    )
+
+    with patch.object(agent, "_client") as mock_client:
+        mock_client.generate = AsyncMock(return_value=llm_payload)
+        result = await agent.run(state)
+
+    assert len(result.findings) == 1
+    assert echoed_key not in result.findings[0].reason
+    assert "sk-proj-********" in result.findings[0].reason
