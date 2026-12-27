@@ -311,6 +311,18 @@ _PEM_BEGIN_RE = re.compile(
     r"-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----"
 )
 _PEM_END_RE = re.compile(r"-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----")
+_PEM_FULL_BLOCK_RE = re.compile(
+    r"-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----"
+    r"[\s\S]*?"
+    r"-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----"
+)
+_PEM_ESCAPED_BLOCK_RE = re.compile(
+    r"-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----"
+    r"(?:\\[rn]\s*(?:Proc-Type:[^\\\"'`\r\n]*|DEK-Info:[^\\\"'`\r\n]*|Version:[^\\\"'`\r\n]*"
+    r"|Comment:[^\\\"'`\r\n]*|[A-Za-z0-9+/=]{1,128}(?:\.{3})?)?)+"
+    r"(?:\\[rn]\s*-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----)?"
+)
+_PEM_TRUNCATED_ARMOR_LINE_RE = re.compile(r"^[A-Za-z0-9+/=]{4,128}(?:\.{3})?$")
 _PEM_BODY_LINE_RE = re.compile(
     r"^(?:[A-Za-z0-9+/=]{16,128}|Proc-Type:\s*\S.*|DEK-Info:\s*\S.*|Version:\s*\S.*|Comment:\s*\S.*)$"
 )
@@ -340,13 +352,13 @@ _JWT_RE = re.compile(
 
 # Quoted and unquoted (.env / YAML) secret variable assignments
 _QUOTED_SECRET_ASSIGN_RE = re.compile(
-    r"""(?i)(?:^|[\s,{(\["'`])(?P<key>[A-Za-z_][A-Za-z0-9_.-]{0,63}?(?:secret|password|passwd|pwd|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|webhook[_-]?secret|signing[_-]?key|encryption[_-]?key|private[_-]?key|bearer[_-]?token)[A-Za-z0-9_.-]{0,32})["'`]?\s*(?::=|[:=])\s*(?P<quote>["'`])(?P<val>[^"'`\r\n]{16,256})(?P=quote)"""
+    r"""(?i)(?:^|[\s,{(\["'`])(?P<key>(?:[A-Za-z_][A-Za-z0-9_.-]{0,63}?)?(?:secret|password|passwd|pwd|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|webhook[_-]?secret|signing[_-]?key|encryption[_-]?key|private[_-]?key|bearer[_-]?token)[A-Za-z0-9_.-]{0,32})["'`]?\s*(?::=|[:=])\s*(?P<quote>["'`])(?P<val>[^"'`\r\n]{16,256})(?P=quote)"""
 )
-_UNQUOTED_ENV_SECRET_RE = re.compile(
-    r"""(?i)^\s*(?:export\s+)?(?P<key>[A-Za-z_][A-Za-z0-9_]{0,63}?(?:SECRET|PASSWORD|PASSWD|PWD|API_KEY|APIKEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|CLIENT_SECRET|WEBHOOK_SECRET|SIGNING_KEY|ENCRYPTION_KEY|PRIVATE_KEY|BEARER_TOKEN)[A-Za-z0-9_]{0,32})\s*[:=]\s*(?P<val>[^\s#"';`]{16,256})(?:\s*(?:#.*))?$"""
-)
+_UNQUOTED_ENV_SECRET_PATTERN = r"""(?i)^\s*(?:export\s+)?(?P<key>(?:[A-Za-z_][A-Za-z0-9_]{0,63}?)?(?:SECRET|PASSWORD|PASSWD|PWD|API_KEY|APIKEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|CLIENT_SECRET|WEBHOOK_SECRET|SIGNING_KEY|ENCRYPTION_KEY|PRIVATE_KEY|BEARER_TOKEN)[A-Za-z0-9_]{0,32})\s*[:=]\s*(?P<val>[^\s#"';`]{16,256})(?:\s*(?:#.*))?$"""
+_UNQUOTED_ENV_SECRET_RE = re.compile(_UNQUOTED_ENV_SECRET_PATTERN)
+_UNQUOTED_ENV_SECRET_MULTILINE_RE = re.compile(_UNQUOTED_ENV_SECRET_PATTERN, re.MULTILINE)
 _BEARER_HEADER_RE = re.compile(
-    r"""(?i)\bAuthorization["']?\s*[:=]\s*["']?Bearer\s+(?P<val>[A-Za-z0-9._~+/=-]{20,512})"""
+    r"""(?i)\bAuthorization["']?\s*[:=]\s*["']?Bearer\s+(?P<val>[^\s"'`,;)}\]]{16,512})"""
 )
 
 _UUID_RE = re.compile(
@@ -417,16 +429,9 @@ _NON_SECRET_KEY_SUFFIXES: tuple[str, ...] = (
     "_id",
 )
 
-_HASH_OR_DIGEST_KEY_MARKERS: tuple[str, ...] = (
-    "sha",
-    "hash",
-    "digest",
-    "checksum",
-    "commit",
-    "etag",
-    "integrity",
-    "fingerprint",
-    "signature_alg",
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+_HASH_OR_DIGEST_TOKEN_RE = re.compile(
+    r"(?<![a-z0-9])(?:sha(?:1|224|256|384|512)?|md5|hash|digest|checksum|commit|etag|integrity|fingerprint|signature_alg)(?![a-z0-9])"
 )
 
 _PLACEHOLDER_SUBSTRINGS: tuple[str, ...] = (
@@ -593,32 +598,182 @@ def redact_secret(raw_value: str, *, rule_id: str = "") -> str:
     return f"{stripped[:3]}********{stripped[-2:]}"
 
 
-def _make_match_redactor(rule_id: str) -> Callable[[re.Match[str]], str]:
+_REDACTED_PEM_PLACEHOLDER = "-----BEGIN [REDACTED PRIVATE KEY]-----"
+_DEFAULT_SCAN_CONFIG = SecretScanConfig()
+
+
+def _replace_match_group(match: re.Match[str], group_name: str, replacement: str) -> str:
+    full = match.group(0)
+    rel_start = match.start(group_name) - match.start(0)
+    rel_end = match.end(group_name) - match.start(0)
+    return f"{full[:rel_start]}{replacement}{full[rel_end:]}"
+
+
+def _is_truncated_pem_armor_line(line: str) -> bool:
+    candidate = line.strip().strip("\"'`>")
+    if not candidate:
+        return True
+    if _PEM_END_RE.search(candidate) is not None:
+        return True
+    if _PEM_BODY_LINE_RE.match(candidate) is not None:
+        return True
+    return _PEM_TRUNCATED_ARMOR_LINE_RE.match(candidate) is not None
+
+
+def _redact_pem_blocks_in_text(text: str) -> str:
+    if "PRIVATE KEY-----" not in text:
+        return text
+
+    scrubbed = _PEM_FULL_BLOCK_RE.sub(_REDACTED_PEM_PLACEHOLDER, text)
+    scrubbed = _PEM_ESCAPED_BLOCK_RE.sub(_REDACTED_PEM_PLACEHOLDER, scrubbed)
+
+    if _PEM_BEGIN_RE.search(scrubbed) is None:
+        return scrubbed
+
+    output_lines: list[str] = []
+    skipping_pem_body = False
+    for line in scrubbed.splitlines(keepends=True):
+        line_ending = ""
+        if line.endswith("\r\n"):
+            body, line_ending = line[:-2], "\r\n"
+        elif line.endswith(("\n", "\r")):
+            body, line_ending = line[:-1], line[-1]
+        else:
+            body = line
+
+        if skipping_pem_body:
+            if _PEM_END_RE.search(body) is not None:
+                skipping_pem_body = False
+                continue
+            if _is_truncated_pem_armor_line(body):
+                continue
+            skipping_pem_body = False
+
+        pem_match = _PEM_BEGIN_RE.search(body)
+        if pem_match is not None:
+            prefix = body[: pem_match.start()]
+            trailing = body[pem_match.end() :]
+            closing_suffix = ""
+            for quote_char in ('"', "'", "`"):
+                if prefix.count(quote_char) % 2 == 1 and trailing.endswith(quote_char):
+                    closing_suffix = quote_char
+                    break
+            output_lines.append(f"{prefix}{_REDACTED_PEM_PLACEHOLDER}{closing_suffix}{line_ending}")
+            skipping_pem_body = True
+            continue
+
+        output_lines.append(line)
+
+    return "".join(output_lines)
+
+
+def _passes_entropy_threshold(
+    value: str,
+    entropy: float,
+    config: SecretScanConfig = _DEFAULT_SCAN_CONFIG,
+) -> bool:
+    if _HEX_ONLY_RE.match(value):
+        return len(value) >= 32 and entropy >= config.min_hex_entropy
+    classes = _char_class_count(value)
+    if classes >= 3 and len(value) >= 20:
+        return entropy >= config.min_mixed_entropy
+    if classes >= 2 and len(value) >= config.min_generic_length:
+        return entropy >= config.min_general_entropy
+    return False
+
+
+def _make_match_redactor(
+    rule_id: str,
+    *,
+    predicate: Callable[[str], bool] | None = None,
+) -> Callable[[re.Match[str]], str]:
     def _redactor(match: re.Match[str]) -> str:
-        return redact_secret(match.group(0), rule_id=rule_id)
+        raw = match.group(0)
+        if predicate is not None and not predicate(raw):
+            return raw
+        return redact_secret(raw, rule_id=rule_id)
 
     return _redactor
 
 
+def _redact_aws_secret_match(match: re.Match[str]) -> str:
+    secret_val = match.group("val")
+    if (
+        "****" in secret_val
+        or secret_val in _AWS_DOC_EXAMPLE_SECRETS
+        or "EXAMPLE" in secret_val.upper()
+        or _has_placeholder_marker(secret_val)
+        or calculate_shannon_entropy(secret_val) < 3.80
+    ):
+        return match.group(0)
+    masked = redact_secret(secret_val, rule_id=RULE_AWS_SECRET_KEY.rule_id)
+    return _replace_match_group(match, "val", masked)
+
+
+def _redact_bearer_match(match: re.Match[str]) -> str:
+    secret_val = match.group("val")
+    if (
+        "****" in secret_val
+        or "[REDACTED" in secret_val
+        or len(secret_val) < _DEFAULT_SCAN_CONFIG.min_generic_length
+        or _is_likely_generic_false_positive(secret_val, key_name="Authorization")
+    ):
+        return match.group(0)
+    entropy = calculate_shannon_entropy(secret_val)
+    if not _passes_entropy_threshold(secret_val, entropy):
+        return match.group(0)
+    masked = redact_secret(secret_val, rule_id=RULE_GENERIC_HIGH_ENTROPY.rule_id)
+    return _replace_match_group(match, "val", masked)
+
+
+def _redact_generic_assign_match(match: re.Match[str]) -> str:
+    key_name = match.group("key")
+    secret_val = match.group("val")
+    if (
+        "****" in secret_val
+        or "[REDACTED" in secret_val
+        or len(secret_val) < _DEFAULT_SCAN_CONFIG.min_generic_length
+        or _is_likely_generic_false_positive(secret_val, key_name=key_name)
+    ):
+        return match.group(0)
+    entropy = calculate_shannon_entropy(secret_val)
+    if not _passes_entropy_threshold(secret_val, entropy):
+        return match.group(0)
+    masked = redact_secret(secret_val, rule_id=RULE_GENERIC_HIGH_ENTROPY.rule_id)
+    return _replace_match_group(match, "val", masked)
+
+
 def redact_secrets_in_text(text: str) -> str:
-    """Scrub structured secret tokens from free-form text (such as LLM outputs or logs)."""
+    """Scrub structured and high-entropy secrets from free-form text (such as LLM outputs or logs)."""
     if not text:
         return text
 
-    scrubbed = text
-    for rule, pattern in (
-        (RULE_PRIVATE_KEY, _PEM_BEGIN_RE),
-        (RULE_GITHUB_TOKEN, _GITHUB_TOKEN_RE),
-        (RULE_AWS_ACCESS_KEY, _AWS_ACCESS_KEY_RE),
-        (RULE_ANTHROPIC_KEY, _ANTHROPIC_KEY_RE),
-        (RULE_OPENAI_KEY, _OPENAI_KEY_RE),
-        (RULE_GOOGLE_API_KEY, _GOOGLE_API_KEY_RE),
-        (RULE_STRIPE_SECRET_KEY, _STRIPE_LIVE_KEY_RE),
-        (RULE_SLACK_CREDENTIAL, _SLACK_TOKEN_RE),
-        (RULE_PLATFORM_TOKEN, _PLATFORM_TOKEN_RE),
-        (RULE_CONNECTION_URI, _CONNECTION_URI_RE),
+    scrubbed = _redact_pem_blocks_in_text(text)
+    for rule, pattern, predicate in (
+        (RULE_GITHUB_TOKEN, _GITHUB_TOKEN_RE, None),
+        (RULE_AWS_ACCESS_KEY, _AWS_ACCESS_KEY_RE, _is_valid_aws_access_key),
+        (RULE_ANTHROPIC_KEY, _ANTHROPIC_KEY_RE, None),
+        (RULE_OPENAI_KEY, _OPENAI_KEY_RE, None),
+        (RULE_GOOGLE_API_KEY, _GOOGLE_API_KEY_RE, None),
+        (RULE_STRIPE_SECRET_KEY, _STRIPE_LIVE_KEY_RE, None),
+        (RULE_SLACK_CREDENTIAL, _SLACK_TOKEN_RE, None),
+        (RULE_PLATFORM_TOKEN, _PLATFORM_TOKEN_RE, None),
+        (
+            RULE_CONNECTION_URI,
+            _CONNECTION_URI_RE,
+            lambda raw: (
+                (m := _CONNECTION_URI_RE.search(raw)) is not None
+                and _is_actionable_uri_password(m.group("password"))
+            ),
+        ),
+        (RULE_HARDCODED_JWT, _JWT_RE, _is_actionable_jwt),
     ):
-        scrubbed = pattern.sub(_make_match_redactor(rule.rule_id), scrubbed)
+        scrubbed = pattern.sub(_make_match_redactor(rule.rule_id, predicate=predicate), scrubbed)
+
+    scrubbed = _AWS_SECRET_ASSIGN_RE.sub(_redact_aws_secret_match, scrubbed)
+    scrubbed = _BEARER_HEADER_RE.sub(_redact_bearer_match, scrubbed)
+    scrubbed = _QUOTED_SECRET_ASSIGN_RE.sub(_redact_generic_assign_match, scrubbed)
+    scrubbed = _UNQUOTED_ENV_SECRET_MULTILINE_RE.sub(_redact_generic_assign_match, scrubbed)
     return scrubbed
 
 
@@ -744,10 +899,10 @@ def _is_actionable_uri_password(password: str) -> bool:
 
 
 def _is_non_secret_variable_name(key_name: str) -> bool:
-    lowered = key_name.strip().lower()
-    if any(lowered.endswith(suffix.lower()) for suffix in _NON_SECRET_KEY_SUFFIXES):
+    normalized = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", key_name.strip()).lower()
+    if any(normalized.endswith(suffix.lower()) for suffix in _NON_SECRET_KEY_SUFFIXES):
         return True
-    return any(marker in lowered for marker in _HASH_OR_DIGEST_KEY_MARKERS)
+    return _HASH_OR_DIGEST_TOKEN_RE.search(normalized) is not None
 
 
 def _is_likely_generic_false_positive(value: str, *, key_name: str = "") -> bool:
@@ -1094,14 +1249,7 @@ class SecretScanner:
             )
 
     def _passes_entropy_threshold(self, value: str, entropy: float) -> bool:
-        if _HEX_ONLY_RE.match(value):
-            return len(value) >= 32 and entropy >= self._config.min_hex_entropy
-        classes = _char_class_count(value)
-        if classes >= 3 and len(value) >= 20:
-            return entropy >= self._config.min_mixed_entropy
-        if classes >= 2 and len(value) >= self._config.min_generic_length:
-            return entropy >= self._config.min_general_entropy
-        return False
+        return _passes_entropy_threshold(value, entropy, self._config)
 
 
 def scan_pr_secrets(

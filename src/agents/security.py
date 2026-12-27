@@ -31,7 +31,6 @@ from agents.prompting import (
     format_prompt_diff,
 )
 from security_engine.diff_utils import extract_added_lines, extract_file_path
-from security_engine.secrets import redact_secrets_in_text, scan_pr_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +123,8 @@ class SecurityAgent(BaseReviewAgent):
 
 
 def _scrub_finding_secrets(finding: Finding) -> Finding:
+    from security_engine.secrets import redact_secrets_in_text
+
     return replace(
         finding,
         title=redact_secrets_in_text(finding.title),
@@ -134,6 +135,8 @@ def _scrub_finding_secrets(finding: Finding) -> Finding:
 
 
 def _detect_preflight_findings(pr_payload: object) -> list[Finding]:
+    from security_engine.secrets import scan_pr_secrets
+
     findings: list[Finding] = [detection.to_finding() for detection in scan_pr_secrets(pr_payload)]
     files = getattr(pr_payload, "files", None)
     if not isinstance(files, list):

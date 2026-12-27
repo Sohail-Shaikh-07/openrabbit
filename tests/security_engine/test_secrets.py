@@ -439,3 +439,106 @@ def test_test_paths_can_opt_in_to_generic_entropy_scanning() -> None:
     detections = scan_text_secrets("tests/test_webhooks.py", line, config=strict_cfg)
     assert len(detections) == 1
     assert detections[0].rule.rule_id == "SEC013"
+
+
+def test_security_engine_imports_cleanly_in_fresh_process() -> None:
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    src_dir = str(Path(__file__).resolve().parents[2] / "src")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import security_engine; assert callable(security_engine.scan_pr_secrets)",
+        ],
+        env={**os.environ, "PYTHONPATH": src_dir},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_detects_exact_secret_names_and_shared_secret_prefix() -> None:
+    sec_a = "v9$Kx7!mQ2pR8zL4w6N1j5H3b0F2d8G4"
+    sec_b = "m4$Rz9!pK2wQ7xL5n8J1h6B3f0D4g7C2"
+    sec_c = "t8$Wp3!kM6zR1vQ9j4N7b2H5d0G8f3L1"
+    sec_d = "q2$Ln7!rV5xK9mP4w1Z8j3H6b0F5d2G9"
+    sec_e = "z6$Hp1!wN8mR3kV7q4X9j2B5f0L3d7G4"
+    content = "\n".join(
+        [
+            f'password = "{sec_a}"',
+            f'secret = "{sec_b}"',
+            f"API_KEY={sec_c}",
+            f"ACCESS_TOKEN={sec_d}",
+            f'SHARED_SECRET = "{sec_e}"',
+            f'SHARED_API_KEY = "{sec_a}"',
+        ]
+    )
+
+    detections = scan_text_secrets("src/auth/config.py", content)
+
+    assert [d.variable_name for d in detections] == [
+        "password",
+        "secret",
+        "API_KEY",
+        "ACCESS_TOKEN",
+        "SHARED_SECRET",
+        "SHARED_API_KEY",
+    ]
+
+
+def test_redact_secrets_in_text_scrubs_pem_blocks_jwt_aws_generic_and_bearer() -> None:
+    aws_secret = _synthetic_aws_secret_key()
+    jwt_tok = _synthetic_jwt(alg="HS256")
+    generic_val = "v9$Kx7!mQ2pR8zL4w6N1j5H3b0F2d8G4"
+    bearer_val = "m4$Rz9!pK2wQ7xL5n8J1h6B3f0D4g7C2"
+    pem_body_chunk = "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC9m4T7v2X8k3P6"
+
+    full_pem_msg = "\n".join(
+        [
+            "LLM saw full key:",
+            _synthetic_pem_header("RSA "),
+            pem_body_chunk,
+            _synthetic_pem_footer("RSA "),
+            "after key.",
+        ]
+    )
+    scrubbed_full_pem = redact_secrets_in_text(full_pem_msg)
+    assert pem_body_chunk not in scrubbed_full_pem
+    assert "END RSA PRIVATE KEY" not in scrubbed_full_pem
+    assert "-----BEGIN [REDACTED PRIVATE KEY]-----" in scrubbed_full_pem
+    assert "after key." in scrubbed_full_pem
+
+    truncated_pem_msg = "\n".join(
+        [
+            "Truncated snippet:",
+            _synthetic_pem_header("OPENSSH "),
+            pem_body_chunk,
+            "r5W1z0N7j2H8b5L3...",
+            "Next prose paragraph.",
+        ]
+    )
+    scrubbed_trunc_pem = redact_secrets_in_text(truncated_pem_msg)
+    assert pem_body_chunk not in scrubbed_trunc_pem
+    assert "r5W1z0N7j2H8b5L3" not in scrubbed_trunc_pem
+    assert "Next prose paragraph." in scrubbed_trunc_pem
+
+    mixed_msg = "\n".join(
+        [
+            f'aws_secret_access_key = "{aws_secret}"',
+            f"Token: {jwt_tok}",
+            f'SHARED_SECRET = "{generic_val}"',
+            f"Authorization: Bearer {bearer_val}",
+        ]
+    )
+    scrubbed_mixed = redact_secrets_in_text(mixed_msg)
+    assert aws_secret not in scrubbed_mixed
+    assert jwt_tok not in scrubbed_mixed
+    assert generic_val not in scrubbed_mixed
+    assert bearer_val not in scrubbed_mixed
+    assert "SHARED_SECRET =" in scrubbed_mixed
+    assert "Authorization: Bearer " in scrubbed_mixed
