@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 MergeRisk = Literal["minimal", "low", "medium", "high", "critical"]
 
 _SPECULATIVE_CONFIDENCE_CEILING = 0.75
+_DETERMINISTIC_RULE_TAG_RE = re.compile(r"\[(?:SEC|SCA|IAC|HLTH)\d{3}\]")
 
 _CATEGORY_AUTHORITY: dict[str, int] = {
     "security": 6,
@@ -270,6 +271,9 @@ class SelfReflectionCritic:
                 kept.append(finding)
                 continue
             if not verdict["keep"]:
+                if _DETERMINISTIC_RULE_TAG_RE.search(finding.title) is not None:
+                    kept.append(finding)
+                    continue
                 rejected.append(
                     CriticRejectedFinding(
                         finding=finding,
@@ -453,6 +457,10 @@ def _authority_key(finding: Finding) -> tuple[int, int, float]:
 def _same_underlying_issue(a: Finding, b: Finding) -> bool:
     if _normalise_path(a.file) != _normalise_path(b.file):
         return False
+    a_rule = _DETERMINISTIC_RULE_TAG_RE.search(a.title)
+    b_rule = _DETERMINISTIC_RULE_TAG_RE.search(b.title)
+    if a_rule is not None and b_rule is not None:
+        return a.line == b.line and a_rule.group(0) == b_rule.group(0) and a.reason == b.reason
     if a.title.strip().lower() == b.title.strip().lower() and abs(a.line - b.line) <= 2:
         return True
     if a.line != b.line:
