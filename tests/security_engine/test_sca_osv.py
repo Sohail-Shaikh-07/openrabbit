@@ -583,3 +583,23 @@ def test_cyclonedx_and_spdx_sbom_generators_and_workspace_scan(tmp_path: Path) -
         "pkg:pypi/requests@2.31.0",
         "pkg:golang/github.com/gin-gonic/gin@v1.9.1",
     }
+
+
+def test_malformed_pom_xml_degrades_gracefully_in_workspace_and_pr_scan(tmp_path: Path) -> None:
+    (tmp_path / "pom.xml").write_text("<project><dependencies><unclosed>", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("requests==2.31.0\n", encoding="utf-8")
+
+    deps = scan_workspace_manifests(tmp_path)
+    assert [d.normalized_name for d in deps] == ["requests"]
+
+    broken_pr = SimpleNamespace(
+        files=[
+            _make_pr_file(
+                "pom.xml",
+                [(1, "<project><dependencies><unclosed>")],
+                status="added",
+                source_text="<project><dependencies><unclosed>",
+            )
+        ]
+    )
+    assert extract_pr_dependencies(broken_pr) == []

@@ -529,7 +529,7 @@ def scan_workspace_manifests(workspace: Path) -> list[LockedDependency]:
                 continue
             text = path.read_text(encoding="utf-8")
             discovered.extend(parse_dependency_manifest(rel_posix, text))
-        except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError) as exc:
+        except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError, ET.ParseError) as exc:
             logger.warning("Failed to parse dependency manifest %s: %s", rel_posix, exc)
     return discovered
 
@@ -567,7 +567,7 @@ def extract_pr_dependencies(pr_payload: object) -> list[LockedDependency]:
         if isinstance(source_text, str) and source_text.strip():
             try:
                 parsed_full = parse_dependency_manifest(file_path, source_text)
-            except (ValueError, yaml.YAMLError) as exc:
+            except (ValueError, yaml.YAMLError, ET.ParseError) as exc:
                 logger.warning("Manifest parse failed on %s: %s", file_path, exc)
                 parsed_full = []
             if parsed_full:
