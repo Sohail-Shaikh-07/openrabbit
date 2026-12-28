@@ -3,6 +3,15 @@
 from __future__ import annotations
 
 
+def normalize_repo_rel_path(file_path: str) -> str:
+    """Normalize path separators and strip leading ``./`` or ``/`` while preserving dotfiles."""
+    normalized = file_path.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    normalized = normalized.lstrip("/")
+    return "" if normalized == "." else normalized
+
+
 def extract_file_path(file_obj: object) -> str:
     """Resolve the normalized repository-relative path from a PR file or ParsedFile."""
     direct = getattr(file_obj, "path", None)
@@ -81,4 +90,5 @@ __all__ = [
     "extract_added_lines",
     "extract_file_path",
     "iter_pr_added_files",
+    "normalize_repo_rel_path",
 ]

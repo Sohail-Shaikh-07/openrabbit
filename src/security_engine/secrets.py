@@ -30,7 +30,7 @@ from pathlib import PurePosixPath
 
 from agents.models import Severity
 from quality.models import ToolRunResult, ToolStatus
-from security_engine.diff_utils import iter_pr_added_files
+from security_engine.diff_utils import iter_pr_added_files, normalize_repo_rel_path
 from security_engine.models import SecretDetection, SecurityRuleMetadata
 
 _MAX_STRUCTURED_LINE_CHARS = 16_384
@@ -810,11 +810,7 @@ def _extract_uri_hostname(host_port: str) -> str:
 
 
 def _normalize_repo_path(file_path: str) -> str:
-    normalized = file_path.replace("\\", "/")
-    while normalized.startswith("./"):
-        normalized = normalized[2:]
-    normalized = normalized.lstrip("/")
-    return "" if normalized == "." else normalized
+    return normalize_repo_rel_path(file_path)
 
 
 def _is_lockfile_path(file_path: str) -> bool:

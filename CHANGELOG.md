@@ -4,6 +4,7 @@ All notable changes to OpenRabbit are documented in this file.
 
 ## Unreleased
 
+- Added SCA lockfile/manifest parser (`poetry.lock`, `uv.lock`, `requirements*.txt` / `constraints*.txt`, `package-lock.json` v1/v2/v3, `pnpm-lock.yaml` v5/v6/v9, `yarn.lock`, `go.sum`, `go.mod`, `Cargo.lock`, and `pom.xml` with XXE `DOCTYPE`/`ENTITY` rejection and `${property}` expansion), offline-safe async batch `OSVScanner` (`/v1/querybatch` + `/v1/vulns/{id}` hydration, FIRST.org CVSS v3.0/v3.1 vector scoring, CWE-1395 / OWASP A06:2021 / SOC2 CC7.1 compliance tags), and deterministic CycloneDX 1.5 and SPDX 2.3 JSON SBOM generators (`security_engine.sca_osv`, `OP-198`).
 - Added deterministic PR Secret and Credential Scanner (`security_engine.secrets`, `security_engine.models`, `security_engine.diff_utils`) combining structured token rules (`SEC001` through `SEC013`: GitHub PAT/App tokens, AWS Access/Secret keys, PEM/OpenSSH/PGP private key blocks, OpenAI/Anthropic/Google API keys, live Stripe keys, Slack tokens/webhooks, registry/platform tokens, credentialed connection URIs, signed JWTs, and generic high-entropy secret assignments) with Shannon entropy scoring, CWE-798 / OWASP Top 10 / SOC2 compliance metadata, false-positive filters, secret redaction (`redact_secret`, `redact_secrets_in_text`), `ToolRunResult` Check Run gate packaging, and `SecurityAgent` / `SelfReflectionCritic` integration (`OP-197`).
 
 ## v2.2.0 - 2026-12-16
