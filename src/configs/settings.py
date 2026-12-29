@@ -25,6 +25,7 @@ from configs.schema import (
     MemorySettings,
     ModelSettings,
     PollingSettings,
+    QualityGateSettings,
     QualitySettings,
     RepositorySettings,
     ReviewSettings,
@@ -64,6 +65,7 @@ class Settings(BaseModel):
     repository: RepositorySettings = RepositorySettings()
     memory: MemorySettings = MemorySettings()
     quality: QualitySettings = QualitySettings()
+    quality_gates: QualityGateSettings = QualityGateSettings()
     knowledge: KnowledgeSettings = KnowledgeSettings()
     storage: StorageSettings = StorageSettings()
     approvability: ApprovabilitySettings = ApprovabilitySettings()

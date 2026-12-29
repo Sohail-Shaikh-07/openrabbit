@@ -52,6 +52,26 @@ if TYPE_CHECKING:
         scan_workspace_iac,
     )
     from security_engine.models import SecretDetection, SecurityRuleMetadata
+    from security_engine.quality_gates import (
+        CWE_TITLES,
+        CWE_TOP_25_IDS,
+        OWASP_TOP_10_2021,
+        SOC2_CONTROL_TITLES,
+        ComplianceMapping,
+        ComplianceReport,
+        DimensionScore,
+        GradeRating,
+        QualityDimension,
+        QualityGateConditionResult,
+        QualityGateEvaluation,
+        QualityGateGradeLetter,
+        QualityGatePolicy,
+        StandardControlSummary,
+        build_compliance_report,
+        evaluate_quality_gate,
+        lookup_security_rule,
+        map_finding_compliance,
+    )
     from security_engine.sca_osv import (
         DEFAULT_OSV_BASE_URL,
         MAX_LOCKFILE_BYTES,
@@ -199,6 +219,30 @@ _IAC_EXPORTS = frozenset(
 )
 
 
+_QUALITY_GATE_EXPORTS = frozenset(
+    {
+        "CWE_TITLES",
+        "CWE_TOP_25_IDS",
+        "OWASP_TOP_10_2021",
+        "SOC2_CONTROL_TITLES",
+        "ComplianceMapping",
+        "ComplianceReport",
+        "DimensionScore",
+        "GradeRating",
+        "QualityDimension",
+        "QualityGateConditionResult",
+        "QualityGateEvaluation",
+        "QualityGateGradeLetter",
+        "QualityGatePolicy",
+        "StandardControlSummary",
+        "build_compliance_report",
+        "evaluate_quality_gate",
+        "lookup_security_rule",
+        "map_finding_compliance",
+    }
+)
+
+
 def __getattr__(name: str) -> Any:
     if name in _CODE_HEALTH_EXPORTS:
         from security_engine import code_health
@@ -216,6 +260,10 @@ def __getattr__(name: str) -> Any:
         from security_engine import models
 
         return getattr(models, name)
+    if name in _QUALITY_GATE_EXPORTS:
+        from security_engine import quality_gates
+
+        return getattr(quality_gates, name)
     if name in _SECRET_EXPORTS:
         from security_engine import secrets
 
@@ -231,11 +279,14 @@ __all__ = [
     "ALL_CODE_HEALTH_RULES",
     "ALL_IAC_RULES",
     "ALL_SECRET_RULES",
+    "CWE_TITLES",
+    "CWE_TOP_25_IDS",
     "DEFAULT_OSV_BASE_URL",
     "LOCKFILE_NAMES",
     "MAX_CODE_HEALTH_FILE_BYTES",
     "MAX_IAC_FILE_BYTES",
     "MAX_LOCKFILE_BYTES",
+    "OWASP_TOP_10_2021",
     "RULE_ACTIONS_EXPRESSION_INJECTION",
     "RULE_ACTIONS_PERMISSIONS_OR_UNPINNED",
     "RULE_ACTIONS_PR_TARGET_CHECKOUT",
@@ -252,11 +303,16 @@ __all__ = [
     "RULE_SCA_MEDIUM_LOW",
     "RULE_TERRAFORM_DISABLED_ENCRYPTION",
     "RULE_TERRAFORM_PUBLIC_EXPOSURE",
+    "SOC2_CONTROL_TITLES",
     "CodeHealthConfig",
     "CodeHealthDetection",
+    "ComplianceMapping",
+    "ComplianceReport",
     "DependencyVulnerability",
+    "DimensionScore",
     "DuplicateBlock",
     "FunctionMetrics",
+    "GradeRating",
     "IaCDetection",
     "IaCTargetKind",
     "LockedDependency",
@@ -266,18 +322,26 @@ __all__ = [
     "OSVScanReport",
     "OSVScanner",
     "OfflineAdvisoryRule",
+    "QualityDimension",
+    "QualityGateConditionResult",
+    "QualityGateEvaluation",
+    "QualityGateGradeLetter",
+    "QualityGatePolicy",
     "ReferenceIndex",
     "SecretDetection",
     "SecretScanConfig",
     "SecretScanner",
     "SecurityRuleMetadata",
+    "StandardControlSummary",
     "UnsafeManifestError",
     "analyze_function_metrics",
+    "build_compliance_report",
     "build_purl",
     "calculate_shannon_entropy",
     "classify_iac_path",
     "compute_cvss_v3_base_score",
     "detect_manifest_format",
+    "evaluate_quality_gate",
     "extract_added_lines",
     "extract_file_path",
     "extract_pr_dependencies",
@@ -285,6 +349,8 @@ __all__ = [
     "generate_cyclonedx_sbom",
     "generate_spdx_sbom",
     "iter_pr_added_files",
+    "lookup_security_rule",
+    "map_finding_compliance",
     "normalize_go_osv_version",
     "normalize_pypi_name",
     "normalize_repo_rel_path",
