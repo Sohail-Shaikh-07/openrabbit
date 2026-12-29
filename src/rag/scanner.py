@@ -264,6 +264,16 @@ def _parent_scope(relative: Path) -> str:
     return "." if parent == "." else parent
 
 
+def language_for_path(path: Path | str) -> str | None:
+    """Return the OpenRabbit language name for *path* based on its suffix, if supported."""
+    return _LANGUAGES_BY_SUFFIX.get(Path(path).suffix.lower())
+
+
+def is_test_path(path: Path | str) -> bool:
+    """Return True when *path* (repository-relative) looks like a test file."""
+    return _is_test_path(Path(path))
+
+
 def _is_test_path(relative: Path) -> bool:
     parts = relative.parts
     if any(part == "tests" or part == "test" for part in parts):

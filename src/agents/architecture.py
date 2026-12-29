@@ -69,12 +69,14 @@ class ArchitectureAgent(BaseReviewAgent):
 
     async def run(self, state: ReviewState) -> AgentResult:
         started = time.monotonic()
-        findings: list[Finding] = []
+        pr_payload = state.get("pr_payload")
+        preflight_findings = _detect_code_health_findings(pr_payload)
+        model_findings: list[Finding] = []
 
         try:
-            diff = format_prompt_diff(state.get("pr_payload"))
+            diff = format_prompt_diff(pr_payload)
             arch_context = collect_context(state, "architecture")
-            changed_line_evidence = format_changed_line_evidence(state.get("pr_payload"))
+            changed_line_evidence = format_changed_line_evidence(pr_payload)
             prompt = _PROMPT_TEMPLATE.format(
                 architecture_context=arch_context,
                 history_context=collect_history_context(state),
@@ -84,13 +86,35 @@ class ArchitectureAgent(BaseReviewAgent):
                 json_contract=JSON_RESPONSE_CONTRACT,
             )
             raw = await self._client.generate(prompt)
-            findings = parse_findings(raw, "architecture")
+            model_findings = parse_findings(raw, "architecture")
         except Exception:
             logger.exception("ArchitectureAgent failed to complete review")
 
+        findings = _merge_architecture_findings(model_findings, preflight_findings)
         return AgentResult(
             agent=self.name,
             findings=findings,
             confidence=mean_confidence(findings),
             execution_time=time.monotonic() - started,
         )
+
+
+def _detect_code_health_findings(pr_payload: object) -> list[Finding]:
+    from security_engine.code_health import scan_pr_code_health
+
+    return [det.to_finding() for det in scan_pr_code_health(pr_payload)]
+
+
+def _merge_architecture_findings(
+    model_findings: list[Finding],
+    preflight_findings: list[Finding],
+) -> list[Finding]:
+    merged: list[Finding] = list(preflight_findings)
+    seen_keys = {(item.file, item.line, item.title) for item in merged}
+    for finding in model_findings:
+        key = (finding.file, finding.line, finding.title)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        merged.append(finding)
+    return merged

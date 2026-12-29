@@ -5,6 +5,25 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from security_engine.code_health import (
+        ALL_CODE_HEALTH_RULES,
+        MAX_CODE_HEALTH_FILE_BYTES,
+        RULE_COGNITIVE_COMPLEXITY,
+        RULE_CYCLOMATIC_COMPLEXITY,
+        RULE_DEAD_EXPORT,
+        RULE_DUPLICATED_BLOCK,
+        CodeHealthConfig,
+        CodeHealthDetection,
+        DuplicateBlock,
+        FunctionMetrics,
+        ReferenceIndex,
+        analyze_function_metrics,
+        find_duplicate_blocks,
+        run_code_health_gate,
+        scan_code_health_text,
+        scan_pr_code_health,
+        scan_workspace_code_health,
+    )
     from security_engine.diff_utils import (
         extract_added_lines,
         extract_file_path,
@@ -113,7 +132,34 @@ _SCA_OSV_EXPORTS = frozenset(
 )
 
 
+_CODE_HEALTH_EXPORTS = frozenset(
+    {
+        "ALL_CODE_HEALTH_RULES",
+        "MAX_CODE_HEALTH_FILE_BYTES",
+        "RULE_COGNITIVE_COMPLEXITY",
+        "RULE_CYCLOMATIC_COMPLEXITY",
+        "RULE_DEAD_EXPORT",
+        "RULE_DUPLICATED_BLOCK",
+        "CodeHealthConfig",
+        "CodeHealthDetection",
+        "DuplicateBlock",
+        "FunctionMetrics",
+        "ReferenceIndex",
+        "analyze_function_metrics",
+        "find_duplicate_blocks",
+        "run_code_health_gate",
+        "scan_code_health_text",
+        "scan_pr_code_health",
+        "scan_workspace_code_health",
+    }
+)
+
+
 def __getattr__(name: str) -> Any:
+    if name in _CODE_HEALTH_EXPORTS:
+        from security_engine import code_health
+
+        return getattr(code_health, name)
     if name in _DIFF_UTIL_EXPORTS:
         from security_engine import diff_utils
 
@@ -134,13 +180,23 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "ALL_CODE_HEALTH_RULES",
     "ALL_SECRET_RULES",
     "DEFAULT_OSV_BASE_URL",
     "LOCKFILE_NAMES",
+    "MAX_CODE_HEALTH_FILE_BYTES",
     "MAX_LOCKFILE_BYTES",
+    "RULE_COGNITIVE_COMPLEXITY",
+    "RULE_CYCLOMATIC_COMPLEXITY",
+    "RULE_DEAD_EXPORT",
+    "RULE_DUPLICATED_BLOCK",
     "RULE_SCA_HIGH_CRITICAL",
     "RULE_SCA_MEDIUM_LOW",
+    "CodeHealthConfig",
+    "CodeHealthDetection",
     "DependencyVulnerability",
+    "DuplicateBlock",
+    "FunctionMetrics",
     "LockedDependency",
     "ManifestFormat",
     "OSVAdvisory",
@@ -148,11 +204,13 @@ __all__ = [
     "OSVScanReport",
     "OSVScanner",
     "OfflineAdvisoryRule",
+    "ReferenceIndex",
     "SecretDetection",
     "SecretScanConfig",
     "SecretScanner",
     "SecurityRuleMetadata",
     "UnsafeManifestError",
+    "analyze_function_metrics",
     "build_purl",
     "calculate_shannon_entropy",
     "compute_cvss_v3_base_score",
@@ -160,6 +218,7 @@ __all__ = [
     "extract_added_lines",
     "extract_file_path",
     "extract_pr_dependencies",
+    "find_duplicate_blocks",
     "generate_cyclonedx_sbom",
     "generate_spdx_sbom",
     "iter_pr_added_files",
@@ -170,10 +229,14 @@ __all__ = [
     "parse_osv_advisory",
     "redact_secret",
     "redact_secrets_in_text",
+    "run_code_health_gate",
     "run_sca_osv_gate",
     "run_secret_scan_gate",
+    "scan_code_health_text",
+    "scan_pr_code_health",
     "scan_pr_dependencies",
     "scan_pr_secrets",
     "scan_text_secrets",
+    "scan_workspace_code_health",
     "scan_workspace_manifests",
 ]

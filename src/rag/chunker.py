@@ -199,6 +199,21 @@ def _get_parser(language: str) -> Any:
     return get_parser(language)
 
 
+def get_ast_parser(language: str) -> Any:
+    """Return a Tree-sitter parser for a normalized AST *language* name."""
+    return _get_parser(language)
+
+
+def normalize_ast_language(language: str | None, path: Path) -> str | None:
+    """Map scanner language names and suffixes onto Tree-sitter parser names."""
+    return _normalize_ast_language(language, path)
+
+
+def node_display_name(node: Node, source_bytes: bytes) -> str:
+    """Return a human-readable definition name for a Tree-sitter *node*."""
+    return _node_name(node, source_bytes)
+
+
 def _decode(node: Node, source_bytes: bytes) -> str:
     return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
 
