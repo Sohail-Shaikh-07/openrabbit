@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -356,3 +358,14 @@ async def test_github_client_lists_review_and_issue_comment_reactions() -> None:
     assert issue_reactions[0].content == "-1"
     with pytest.raises(ValueError, match="positive integer"):
         await client.list_pull_review_comment_reactions("acme", "api", 0)
+
+
+@pytest.mark.parametrize("mod_name", ["agents", "memory", "github_"])
+def test_fresh_process_imports_have_no_circular_dependencies(mod_name: str) -> None:
+    proc = subprocess.run(
+        [sys.executable, "-c", f"import {mod_name}"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr

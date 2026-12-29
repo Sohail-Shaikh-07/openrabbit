@@ -39,16 +39,26 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from agents.models import Finding
-from github_.inline_comments import OpenRabbitCommentMeta, extract_openrabbit_comment_meta
-from github_.inline_replies import DEFAULT_OPENRABBIT_BOT_LOGINS, strip_non_trigger_content
-from github_.models import CommentReaction, PullRequestReviewComment
 from memory.models import LearningMemoryRecord
 
 if TYPE_CHECKING:
+    from github_.inline_comments import OpenRabbitCommentMeta
+    from github_.models import CommentReaction, PullRequestReviewComment
     from memory.store import SQLitePullRequestMemory
 
 FeedbackPolarity = Literal[1, -1]
 FeedbackSourceKind = Literal["reaction", "thread_reply"]
+
+DEFAULT_FEEDBACK_BOT_LOGINS: frozenset[str] = frozenset(
+    {
+        "openrabbit",
+        "openrabbit[bot]",
+        "openrabbit-ai",
+        "openrabbit-ai[bot]",
+        "openrabbit-code-reviewer",
+        "openrabbit-code-reviewer[bot]",
+    }
+)
 
 POSITIVE_REACTIONS: frozenset[str] = frozenset({"+1", "heart", "hooray", "rocket"})
 NEGATIVE_REACTIONS: frozenset[str] = frozenset({"-1", "confused"})
@@ -200,7 +210,7 @@ def is_eligible_feedback_author(
     login: str | None,
     *,
     user_type: str | None = None,
-    bot_logins: Collection[str] = DEFAULT_OPENRABBIT_BOT_LOGINS,
+    bot_logins: Collection[str] = DEFAULT_FEEDBACK_BOT_LOGINS,
 ) -> bool:
     """Return ``True`` when ``login`` represents a human GitHub account."""
     if not login:
@@ -226,6 +236,8 @@ def classify_reaction_content(content: str) -> FeedbackPolarity | None:
 
 def classify_thread_reply_feedback(body: str) -> FeedbackPolarity | None:
     """Classify an inline PR review thread reply as positive (``+1``), negative (``-1``), or neutral."""
+    from github_.inline_replies import strip_non_trigger_content
+
     sanitized = strip_non_trigger_content(body).strip()
     if not sanitized:
         return None
@@ -348,7 +360,7 @@ class AdaptiveFeedbackStore:
         path: Path,
         *,
         config: AdaptiveLearningConfig | None = None,
-        bot_logins: Collection[str] = DEFAULT_OPENRABBIT_BOT_LOGINS,
+        bot_logins: Collection[str] = DEFAULT_FEEDBACK_BOT_LOGINS,
     ) -> None:
         self.path = path
         self.config = config or AdaptiveLearningConfig()
@@ -459,6 +471,8 @@ class AdaptiveFeedbackStore:
         memory: SQLitePullRequestMemory | None = None,
     ) -> FeedbackIngestionOutcome:
         """Reconcile stored reaction votes for *comment* with GitHub's current reactions."""
+        from github_.inline_comments import extract_openrabbit_comment_meta
+
         meta = extract_openrabbit_comment_meta(comment.body)
         if meta is None:
             return FeedbackIngestionOutcome(recorded_events=())
