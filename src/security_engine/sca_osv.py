@@ -853,15 +853,23 @@ _JSON_CONTAINER_KEYS: frozenset[str] = frozenset(
 )
 
 
+def _is_json_container_node(key: str, parent_is_container: bool | None) -> bool:
+    if parent_is_container is None:
+        return key in {"packages", "dependencies"}
+    if parent_is_container:
+        return False
+    return key in _JSON_CONTAINER_KEYS
+
+
 def _index_json_lines(content: str) -> dict[str, tuple[int, tuple[int, ...]]]:
     index: dict[str, tuple[int, tuple[int, ...]]] = {}
     key_re = re.compile(r'^(?P<indent>\s*)"(?P<key>[^"]+)"\s*:\s*\{')
     lines = content.splitlines()
-    active_keys: list[tuple[str, str, int, int, list[int]]] = []
+    active_keys: list[tuple[str, str, int, int, bool, list[int]]] = []
 
     def _attribute_line_to_innermost_package(ln: int) -> None:
-        for bare_k, _, _, _, own_lines in reversed(active_keys):
-            if bare_k not in _JSON_CONTAINER_KEYS:
+        for _, _, _, _, is_container, own_lines in reversed(active_keys):
+            if not is_container:
                 own_lines.append(ln)
                 return
 
@@ -871,9 +879,9 @@ def _index_json_lines(content: str) -> dict[str, tuple[int, tuple[int, ...]]]:
             indent_len = len(line) - len(line.lstrip())
             closed_any = False
             while active_keys and stripped.startswith("}") and indent_len <= active_keys[-1][2]:
-                bare_k, full_path, _, start_ln, own_lines = active_keys.pop()
+                bare_k, full_path, _, start_ln, is_container, own_lines = active_keys.pop()
                 closed_any = True
-                if bare_k not in _JSON_CONTAINER_KEYS:
+                if not is_container:
                     own_lines.append(line_num)
                 span = tuple(dict.fromkeys(own_lines)) or (start_ln,)
                 index.setdefault(full_path, (start_ln, span))
@@ -886,20 +894,22 @@ def _index_json_lines(content: str) -> dict[str, tuple[int, tuple[int, ...]]]:
             key = m.group("key")
             indent_len = len(m.group("indent"))
             full_path = "/".join([*(item[0] for item in active_keys), key])
+            parent_is_container = active_keys[-1][4] if active_keys else None
+            is_container = _is_json_container_node(key, parent_is_container)
             if stripped.endswith("}") or stripped.endswith("},"):
                 index.setdefault(full_path, (line_num, (line_num,)))
                 index.setdefault(key, (line_num, (line_num,)))
             else:
-                own_lines = [line_num] if key not in _JSON_CONTAINER_KEYS else []
-                active_keys.append((key, full_path, indent_len, line_num, own_lines))
-                if key in _JSON_CONTAINER_KEYS:
+                own_lines = [] if is_container else [line_num]
+                active_keys.append((key, full_path, indent_len, line_num, is_container, own_lines))
+                if is_container:
                     _attribute_line_to_innermost_package(line_num)
             continue
 
         if active_keys:
             _attribute_line_to_innermost_package(line_num)
 
-    for bare_k, full_path, _, start_ln, own_lines in active_keys:
+    for bare_k, full_path, _, start_ln, _, own_lines in active_keys:
         span = tuple(dict.fromkeys(own_lines)) or (start_ln,)
         index.setdefault(full_path, (start_ln, span))
         index.setdefault(bare_k, (start_ln, span))

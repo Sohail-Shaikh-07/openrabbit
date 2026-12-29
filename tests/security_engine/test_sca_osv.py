@@ -887,3 +887,36 @@ def test_pom_empty_dag_memoization_parent_override_yarn_stanza_npm_v1_tree_and_m
         ("requests", "2.31.0"),
         ("urllib3", "1.26.5"),
     }
+
+
+def test_npm_v1_package_literally_named_packages_or_dependencies_tracks_version_line() -> None:
+    npm_v1_named_packages = "\n".join(
+        [
+            "{",
+            '  "lockfileVersion": 1,',
+            '  "dependencies": {',
+            '    "packages": {',
+            '      "version": "1.0.3"',
+            "    },",
+            '    "dependencies": {',
+            '      "version": "2.1.0"',
+            "    }",
+            "  }",
+            "}",
+        ]
+    )
+    pr_payload = SimpleNamespace(
+        files=[
+            _make_pr_file(
+                "package-lock.json",
+                [(5, '      "version": "1.0.3"'), (8, '      "version": "2.1.0"')],
+                status="modified",
+                source_text=npm_v1_named_packages,
+            )
+        ]
+    )
+    extracted = extract_pr_dependencies(pr_payload)
+    assert {(d.name, d.version) for d in extracted} == {
+        ("packages", "1.0.3"),
+        ("dependencies", "2.1.0"),
+    }
