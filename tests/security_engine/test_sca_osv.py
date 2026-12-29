@@ -37,16 +37,21 @@ def _make_pr_file(
     status: str = "modified",
     source_text: str | None = None,
 ) -> SimpleNamespace:
-    diff_lines = [DiffLine(kind="addition", text=text) for _, text in added_lines]
-    start_line = added_lines[0][0] if added_lines else 1
+    runs: list[list[tuple[int, str]]] = []
+    for ln, text in added_lines:
+        if runs and ln == runs[-1][-1][0] + 1:
+            runs[-1].append((ln, text))
+        else:
+            runs.append([(ln, text)])
     hunks = [
         Hunk(
-            old_start=start_line,
+            old_start=run[0][0],
             old_lines=0,
-            new_start=start_line,
-            new_lines=len(diff_lines),
-            lines=diff_lines,
+            new_start=run[0][0],
+            new_lines=len(run),
+            lines=[DiffLine(kind="addition", text=t) for _, t in run],
         )
+        for run in runs
     ]
     return SimpleNamespace(
         path=path,
@@ -603,3 +608,141 @@ def test_malformed_pom_xml_degrades_gracefully_in_workspace_and_pr_scan(tmp_path
         ]
     )
     assert extract_pr_dependencies(broken_pr) == []
+
+
+@pytest.mark.asyncio
+async def test_sca_regression_fixes_for_pom_properties_go_replace_spdx_and_osv_hydration() -> None:
+    # 1. POM property exponential expansion bomb is bounded safely without OOM
+    bomb_pom = """<project>
+  <properties>
+    <p0>1234567890123456</p0>
+    <p1>${p0}${p0}${p0}${p0}${p0}${p0}${p0}${p0}</p1>
+    <p2>${p1}${p1}${p1}${p1}${p1}${p1}${p1}${p1}</p2>
+    <p3>${p2}${p2}${p2}${p2}${p2}${p2}${p2}${p2}</p3>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>com.demo</groupId>
+      <artifactId>bomb-lib</artifactId>
+      <version>${p3}</version>
+    </dependency>
+  </dependencies>
+</project>
+"""
+    bomb_deps = parse_dependency_manifest("pom.xml", bomb_pom)
+    assert len(bomb_deps) == 1
+    assert bomb_deps[0].pinned is False
+    assert bomb_deps[0].queryable_in_osv is False
+
+    # 2. POM property-only edit far from <dependency> stanza extracts the affected dependency
+    far_pom_lines = [
+        "<project>",
+        "  <properties>",
+        "    <jackson.version>2.13.4</jackson.version>",
+        "  </properties>",
+        *[f"  <!-- spacer line {i} -->" for i in range(25)],
+        "  <dependencies>",
+        "    <dependency>",
+        "      <groupId>com.fasterxml.jackson.core</groupId>",
+        "      <artifactId>jackson-databind</artifactId>",
+        "      <version>${jackson.version}</version>",
+        "    </dependency>",
+        "  </dependencies>",
+        "</project>",
+    ]
+    far_pom_pr = SimpleNamespace(
+        files=[
+            _make_pr_file(
+                "pom.xml",
+                [(3, "    <jackson.version>2.13.4</jackson.version>")],
+                status="modified",
+                source_text="\n".join(far_pom_lines),
+            )
+        ]
+    )
+    extracted_pom = extract_pr_dependencies(far_pom_pr)
+    assert len(extracted_pom) == 1
+    assert extracted_pom[0].name == "com.fasterxml.jackson.core:jackson-databind"
+    assert extracted_pom[0].version == "2.13.4"
+    assert extracted_pom[0].line == 3
+
+    # 3. Modified go.mod require with existing local replace stays local (never queryable)
+    go_mod_src = "\n".join(
+        [
+            "module github.com/org/svc",
+            "go 1.22",
+            "require github.com/org/internal-sdk v0.2.0",
+            "replace github.com/org/internal-sdk => ../internal-sdk",
+        ]
+    )
+    go_mod_pr = SimpleNamespace(
+        files=[
+            _make_pr_file(
+                "go.mod",
+                [(3, "require github.com/org/internal-sdk v0.2.0")],
+                status="modified",
+                source_text=go_mod_src,
+            )
+        ]
+    )
+    extracted_go = extract_pr_dependencies(go_mod_pr)
+    assert len(extracted_go) == 1
+    assert extracted_go[0].is_local is True
+    assert extracted_go[0].queryable_in_osv is False
+
+    # 4. Non-contiguous TOML diff lines do not cross-pair name and version across stanzas
+    disjoint_toml_pr = SimpleNamespace(
+        files=[
+            _make_pr_file(
+                "poetry.lock",
+                [
+                    (11, 'name = "safe-pkg"'),
+                    (48, 'version = "0.9.1"'),
+                ],
+                status="modified",
+                source_text=None,
+            )
+        ]
+    )
+    assert extract_pr_dependencies(disjoint_toml_pr) == []
+
+    # 5. SPDX DEV_DEPENDENCY_OF points from dev package -> root application
+    poetry_deps = parse_dependency_manifest(
+        "poetry.lock",
+        '[[package]]\nname = "pytest"\nversion = "8.3.2"\ngroups = ["dev"]\n',
+    )
+    spdx = generate_spdx_sbom(poetry_deps, project_name="openrabbit", project_version="2.3.0")
+    dev_rel = next(r for r in spdx["relationships"] if r["relationshipType"] == "DEV_DEPENDENCY_OF")
+    assert dev_rel["spdxElementId"].startswith("SPDXRef-Package-")
+    assert dev_rel["relatedSpdxElement"] == "SPDXRef-Root-openrabbit"
+
+    # 6. OSV hydration failure preserves querybatch stub findings and records warning;
+    #    and mismatched querybatch result length marks online_query_succeeded=False
+    req_deps = parse_dependency_manifest("requirements.txt", "jinja2==3.1.2\nrequests==2.31.0\n")
+
+    def partial_hydration_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/querybatch":
+            return httpx.Response(
+                200,
+                json={"results": [{"vulns": [{"id": "GHSA-stub-1"}]}, {"vulns": []}]},
+            )
+        return httpx.Response(503)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(partial_hydration_handler)
+    ) as client:
+        partial_report = await OSVScanner(http_client=client).scan(req_deps)
+    assert len(partial_report.vulnerabilities) == 1
+    assert partial_report.vulnerabilities[0].advisory.vuln_id == "GHSA-stub-1"
+    assert partial_report.online_query_succeeded is False
+    assert partial_report.warning is not None
+
+    def truncated_batch_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"results": [{"vulns": []}]})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(truncated_batch_handler)
+    ) as trunc_client:
+        trunc_report = await OSVScanner(http_client=trunc_client).scan(req_deps)
+    assert trunc_report.online_query_succeeded is False
+    assert trunc_report.to_tool_run_result().status == ToolStatus.unavailable
