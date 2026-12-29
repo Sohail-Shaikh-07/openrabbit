@@ -25,7 +25,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from agents.critic import ConfidenceAssessment
 from agents.models import Finding, Severity
@@ -42,6 +42,9 @@ from github_.models import (
 )
 from quality.models import ToolDiagnostic, ToolRunResult, ToolStatus
 from ranking.ranker import RankedFinding
+
+if TYPE_CHECKING:
+    from security_engine.quality_gates import ComplianceReport, QualityGateEvaluation
 
 _log = get_logger(__name__)
 
@@ -255,6 +258,8 @@ def build_security_quality_check_spec(
     quality_results: Sequence[ToolRunResult] = (),
     *,
     blocking_severity: Severity | None = Severity.high,
+    quality_gate: QualityGateEvaluation | None = None,
+    compliance_report: ComplianceReport | None = None,
     check_name: str = CHECK_NAME_SECURITY_QUALITY,
     external_id: str | None = None,
 ) -> CheckRunSpec:
@@ -268,36 +273,78 @@ def build_security_quality_check_spec(
     has_blocking_sec = blocking_severity is not None and any(
         f.severity >= blocking_severity for f in sec_findings
     )
-    if has_blocking_sec or failed_tools:
-        conclusion: CheckRunConclusion = "failure"
-        reasons: list[str] = []
-        if has_blocking_sec:
-            reasons.append(f"{len(sec_findings)} security finding(s)")
-        if failed_tools:
-            reasons.append(f"{len(failed_tools)} failed quality gate(s)")
-        title = "Quality gate failed: " + ", ".join(reasons)
-    elif sec_findings or unavailable_tools:
-        conclusion = "neutral"
-        title = (
-            f"{len(sec_findings)} advisory security finding(s), "
-            f"{len(unavailable_tools)} unavailable tool(s)"
-        )
+
+    if quality_gate is not None:
+        untracked_tool_fail = bool(failed_tools) and quality_gate.policy.require_tools_pass
+        if not quality_gate.policy.enabled:
+            conclusion: CheckRunConclusion = "neutral"
+            title = f"Quality Gate disabled (Overall Grade {quality_gate.overall_grade.letter})"
+        elif not quality_gate.passed or has_blocking_sec or untracked_tool_fail:
+            conclusion = "failure" if quality_gate.policy.blocking else "neutral"
+            failed_metrics = [c.metric for c in quality_gate.failed_conditions[:3]]
+            if not failed_metrics:
+                if has_blocking_sec:
+                    failed_metrics.append("security_findings")
+                if untracked_tool_fail:
+                    failed_metrics.append("quality_tools")
+            mode_suffix = "" if quality_gate.policy.blocking else " (Advisory)"
+            title = (
+                f"Quality gate failed{mode_suffix} "
+                f"(Grade {quality_gate.overall_grade.letter}): {', '.join(failed_metrics)}"
+            )
+        else:
+            conclusion = "success"
+            title = f"Security & Quality Gate passed (Grade {quality_gate.overall_grade.letter})"
     else:
-        conclusion = "success"
-        title = "Security & Quality Gate passed"
+        if has_blocking_sec or failed_tools:
+            conclusion = "failure"
+            reasons: list[str] = []
+            if has_blocking_sec:
+                reasons.append(f"{len(sec_findings)} security finding(s)")
+            if failed_tools:
+                reasons.append(f"{len(failed_tools)} failed quality gate(s)")
+            title = "Quality gate failed: " + ", ".join(reasons)
+        elif sec_findings or unavailable_tools:
+            conclusion = "neutral"
+            title = (
+                f"{len(sec_findings)} advisory security finding(s), "
+                f"{len(unavailable_tools)} unavailable tool(s)"
+            )
+        else:
+            conclusion = "success"
+            title = "Security & Quality Gate passed"
 
     annotations_list: list[CheckRunAnnotation] = []
+    seen_ann_keys: set[tuple[str, int, str | None]] = set()
+
+    def _append_ann(ann_obj: CheckRunAnnotation | None) -> None:
+        if ann_obj is None:
+            return
+        ann_key = (ann_obj.path, ann_obj.start_line, ann_obj.title)
+        if ann_key in seen_ann_keys:
+            return
+        seen_ann_keys.add(ann_key)
+        annotations_list.append(ann_obj)
+
     for f in sec_findings:
-        ann = finding_to_annotation(f)
-        if ann is not None:
-            annotations_list.append(ann)
+        _append_ann(finding_to_annotation(f))
+    if quality_gate is not None:
+        for gf in quality_gate.findings:
+            _append_ann(finding_to_annotation(gf))
     for run in quality_results:
         for diag in run.diagnostics:
-            ann = diagnostic_to_annotation(run.tool, diag)
-            if ann is not None:
-                annotations_list.append(ann)
+            _append_ann(diagnostic_to_annotation(run.tool, diag))
 
-    summary_lines: list[str] = ["### Security & Quality Gate"]
+    summary_lines: list[str] = []
+    if quality_gate is not None:
+        summary_lines.append(quality_gate.to_markdown())
+        if compliance_report is not None and compliance_report is not quality_gate.compliance:
+            summary_lines.append("")
+            summary_lines.append(compliance_report.to_markdown())
+        summary_lines.append("")
+    else:
+        summary_lines.append("### Security & Quality Gate")
+
     summary_lines.append(f"- **Security Findings**: {len(sec_findings)}")
     if quality_results:
         summary_lines.append(f"- **Quality Tools Executed**: {len(quality_results)}")
@@ -312,6 +359,9 @@ def build_security_quality_check_spec(
     if sec_findings:
         summary_lines.append("")
         summary_lines.append(_format_findings_markdown_table(sec_findings))
+    if quality_gate is None and compliance_report is not None:
+        summary_lines.append("")
+        summary_lines.append(compliance_report.to_markdown())
 
     return CheckRunSpec(
         name=check_name,

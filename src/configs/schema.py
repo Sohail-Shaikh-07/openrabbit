@@ -841,3 +841,40 @@ class StorageSettings(BaseModel):
         if not stripped:
             raise ValueError("storage.postgres_dsn_env must be non-empty")
         return stripped
+
+
+QualityGateGrade = Literal["A", "B", "C", "D", "E", "F"]
+
+
+class QualityGateSettings(BaseModel):
+    """Configurable SonarQube / CodeAnt style A-F blocking Quality Gate policy (OP-201)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    blocking: bool = True
+    min_overall_grade: QualityGateGrade = "C"
+    min_security_grade: QualityGateGrade = "B"
+    min_reliability_grade: QualityGateGrade = "C"
+    min_maintainability_grade: QualityGateGrade = "C"
+    min_duplication_grade: QualityGateGrade = "C"
+    max_critical_findings: int | None = Field(default=0, ge=0)
+    max_high_findings: int | None = Field(default=0, ge=0)
+    max_medium_findings: int | None = Field(default=None, ge=0)
+    max_security_findings: int | None = Field(default=None, ge=0)
+    max_duplication_pct: float | None = Field(default=10.0, ge=0.0, le=100.0)
+    require_tools_pass: bool = True
+
+    @field_validator(
+        "min_overall_grade",
+        "min_security_grade",
+        "min_reliability_grade",
+        "min_maintainability_grade",
+        "min_duplication_grade",
+        mode="before",
+    )
+    @classmethod
+    def _normalise_grade_letter(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
