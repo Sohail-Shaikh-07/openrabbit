@@ -848,28 +848,61 @@ def _derive_npm_name_from_packages_key(pkg_key: str) -> str:
     return normalized[idx + len(marker) :].strip("/")
 
 
+_JSON_CONTAINER_KEYS: frozenset[str] = frozenset(
+    {"dependencies", "packages", "peerDependencies", "optionalDependencies", "devDependencies"}
+)
+
+
 def _index_json_lines(content: str) -> dict[str, tuple[int, tuple[int, ...]]]:
     index: dict[str, tuple[int, tuple[int, ...]]] = {}
     key_re = re.compile(r'^(?P<indent>\s*)"(?P<key>[^"]+)"\s*:\s*\{')
     lines = content.splitlines()
-    active_keys: list[tuple[str, int, int]] = []
+    active_keys: list[tuple[str, str, int, int, list[int]]] = []
+
+    def _attribute_line_to_innermost_package(ln: int) -> None:
+        for bare_k, _, _, _, own_lines in reversed(active_keys):
+            if bare_k not in _JSON_CONTAINER_KEYS:
+                own_lines.append(ln)
+                return
+
     for line_num, line in enumerate(lines, start=1):
         stripped = line.strip()
         if active_keys:
             indent_len = len(line) - len(line.lstrip())
-            while active_keys and stripped.startswith("}") and indent_len <= active_keys[-1][1]:
-                k, _, start_ln = active_keys.pop()
-                index.setdefault(k, (start_ln, tuple(range(start_ln, line_num + 1))))
+            closed_any = False
+            while active_keys and stripped.startswith("}") and indent_len <= active_keys[-1][2]:
+                bare_k, full_path, _, start_ln, own_lines = active_keys.pop()
+                closed_any = True
+                if bare_k not in _JSON_CONTAINER_KEYS:
+                    own_lines.append(line_num)
+                span = tuple(dict.fromkeys(own_lines)) or (start_ln,)
+                index.setdefault(full_path, (start_ln, span))
+                index.setdefault(bare_k, (start_ln, span))
+            if closed_any and not key_re.match(line):
+                continue
+
         m = key_re.match(line)
         if m is not None:
             key = m.group("key")
             indent_len = len(m.group("indent"))
+            full_path = "/".join([*(item[0] for item in active_keys), key])
             if stripped.endswith("}") or stripped.endswith("},"):
+                index.setdefault(full_path, (line_num, (line_num,)))
                 index.setdefault(key, (line_num, (line_num,)))
             else:
-                active_keys.append((key, indent_len, line_num))
-    for k, _, start_ln in active_keys:
-        index.setdefault(k, (start_ln, (start_ln,)))
+                own_lines = [line_num] if key not in _JSON_CONTAINER_KEYS else []
+                active_keys.append((key, full_path, indent_len, line_num, own_lines))
+                if key in _JSON_CONTAINER_KEYS:
+                    _attribute_line_to_innermost_package(line_num)
+            continue
+
+        if active_keys:
+            _attribute_line_to_innermost_package(line_num)
+
+    for bare_k, full_path, _, start_ln, own_lines in active_keys:
+        span = tuple(dict.fromkeys(own_lines)) or (start_ln,)
+        index.setdefault(full_path, (start_ln, span))
+        index.setdefault(bare_k, (start_ln, span))
     return index
 
 
@@ -903,7 +936,11 @@ def _parse_package_lock_json(file_path: str, content: str) -> list[LockedDepende
             if not version:
                 continue
             scope = "dev" if bool(entry.get("dev", False)) else "runtime"
-            line, span = line_map.get(str(pkg_key), line_map.get(name, (1, ())))
+            key_str = str(pkg_key)
+            line, span = line_map.get(
+                f"packages/{key_str}",
+                line_map.get(key_str, line_map.get(name, (1, ()))),
+            )
             deps.append(
                 LockedDependency(
                     name=name,
@@ -924,15 +961,15 @@ def _parse_package_lock_json(file_path: str, content: str) -> list[LockedDepende
     # Fallback for npm lockfileVersion 1 recursive `dependencies` tree
     v1_deps = data.get("dependencies")
     if isinstance(v1_deps, dict):
-        stack: list[tuple[str, dict[str, Any]]] = [
-            (str(k), v) for k, v in v1_deps.items() if isinstance(v, dict)
+        stack: list[tuple[str, str, dict[str, Any]]] = [
+            (f"dependencies/{k}", str(k), v) for k, v in v1_deps.items() if isinstance(v, dict)
         ]
         while stack:
-            name, entry = stack.pop()
+            json_path, name, entry = stack.pop()
             version = str(entry.get("version", "") or "").strip()
             is_local = version.startswith(("file:", "link:", "workspace:"))
             if version and not version.startswith(("git+", "http://", "https://")):
-                line, span = line_map.get(name, (1, ()))
+                line, span = line_map.get(json_path, line_map.get(name, (1, ())))
                 deps.append(
                     LockedDependency(
                         name=name,
@@ -952,7 +989,13 @@ def _parse_package_lock_json(file_path: str, content: str) -> list[LockedDepende
             if isinstance(nested, dict):
                 for child_name, child_entry in nested.items():
                     if isinstance(child_entry, dict):
-                        stack.append((str(child_name), child_entry))
+                        stack.append(
+                            (
+                                f"{json_path}/dependencies/{child_name}",
+                                str(child_name),
+                                child_entry,
+                            )
+                        )
     return _deduplicate_dependencies(deps)
 
 
@@ -1002,12 +1045,28 @@ def _parse_pnpm_lock_yaml(file_path: str, content: str) -> list[LockedDependency
     if not isinstance(loaded, dict):
         return []
 
-    line_index: dict[str, int] = {}
-    for ln, raw_line in enumerate(content.splitlines(), start=1):
-        stripped = raw_line.strip().rstrip(":")
-        unquoted = stripped.strip("\"'")
-        if unquoted:
-            line_index.setdefault(unquoted, ln)
+    line_index: dict[str, tuple[int, tuple[int, ...]]] = {}
+    yaml_lines = content.splitlines()
+    active_entry: tuple[str, int, int, int] | None = None
+    for ln, raw_line in enumerate(yaml_lines, start=1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip())
+        if active_entry is not None and indent <= active_entry[1]:
+            e_key, _, e_start, e_end = active_entry
+            line_index.setdefault(e_key, (e_start, tuple(range(e_start, e_end + 1))))
+            active_entry = None
+        if raw_line.rstrip().endswith(":"):
+            unquoted = stripped[:-1].strip().strip("\"'")
+            if unquoted and indent > 0 and active_entry is None:
+                active_entry = (unquoted, indent, ln, ln)
+                continue
+        if active_entry is not None:
+            active_entry = (active_entry[0], active_entry[1], active_entry[2], ln)
+    if active_entry is not None:
+        e_key, _, e_start, e_end = active_entry
+        line_index.setdefault(e_key, (e_start, tuple(range(e_start, e_end + 1))))
 
     packages_map = loaded.get("packages")
     if not isinstance(packages_map, dict):
@@ -1023,7 +1082,7 @@ def _parse_pnpm_lock_yaml(file_path: str, content: str) -> list[LockedDependency
             continue
         name, version = parsed
         scope = "dev" if isinstance(meta, dict) and bool(meta.get("dev", False)) else "runtime"
-        line = line_index.get(key_str, 1)
+        line, span = line_index.get(key_str, (1, ()))
         deps.append(
             LockedDependency(
                 name=name,
@@ -1035,6 +1094,7 @@ def _parse_pnpm_lock_yaml(file_path: str, content: str) -> list[LockedDependency
                 line=line,
                 pinned=True,
                 scope=scope,
+                related_lines=span,
             )
         )
     return _deduplicate_dependencies(deps)
@@ -1077,38 +1137,50 @@ def _parse_yarn_lock(file_path: str, content: str) -> list[LockedDependency]:
     current_name: str | None = None
     current_local = False
     current_line = 1
+    current_version: str | None = None
+    stanza_lines: list[int] = []
     ver_re = re.compile(r'^\s+version(?:\s+|:\s*)["\']?([^"\'\s]+)["\']?\s*$')
+
+    def _flush_stanza() -> None:
+        if current_name is not None and current_version and current_version != "0.0.0-use.local":
+            deps.append(
+                LockedDependency(
+                    name=current_name,
+                    version=current_version,
+                    raw_version=current_version,
+                    ecosystem="npm",
+                    source_file=file_path,
+                    manifest_format="yarn.lock",
+                    line=current_line,
+                    pinned=not current_local,
+                    is_local=current_local,
+                    related_lines=tuple(stanza_lines),
+                )
+            )
 
     for line_num, raw_line in enumerate(content.splitlines(), start=1):
         if not raw_line.strip() or raw_line.lstrip().startswith("#"):
             continue
         if not raw_line[0].isspace() and raw_line.rstrip().endswith(":"):
+            _flush_stanza()
             extracted = _extract_yarn_descriptor_name(raw_line)
             if extracted is not None:
                 current_name, current_local = extracted
                 current_line = line_num
+                current_version = None
+                stanza_lines = [line_num]
             else:
                 current_name = None
+                current_version = None
+                stanza_lines = []
             continue
         if current_name is not None:
-            m = ver_re.match(raw_line)
-            if m is not None:
-                version = m.group(1).strip()
-                if version and version != "0.0.0-use.local":
-                    deps.append(
-                        LockedDependency(
-                            name=current_name,
-                            version=version,
-                            raw_version=version,
-                            ecosystem="npm",
-                            source_file=file_path,
-                            manifest_format="yarn.lock",
-                            line=current_line,
-                            pinned=not current_local,
-                            is_local=current_local,
-                        )
-                    )
-                current_name = None
+            stanza_lines.append(line_num)
+            if current_version is None:
+                m = ver_re.match(raw_line)
+                if m is not None:
+                    current_version = m.group(1).strip()
+    _flush_stanza()
     return _deduplicate_dependencies(deps)
 
 
@@ -1300,6 +1372,7 @@ def _xml_child_text(parent: ET.Element, child_local_name: str) -> str:
 
 
 MAX_POM_RESOLVED_VALUE_CHARS = 512
+MAX_POM_EXPANSION_STEPS = 64
 
 
 def _resolve_pom_property(
@@ -1308,16 +1381,25 @@ def _resolve_pom_property(
     *,
     prop_lines: Mapping[str, int] | None = None,
 ) -> tuple[str, tuple[int, ...]]:
-    """Expand Maven ``${property}`` placeholders with cycle detection and output-size bounds."""
-    used_lines: list[int] = []
+    """Expand Maven ``${property}`` placeholders with memoization, cycle detection, and budgets."""
+    memo: dict[str, tuple[str | None, tuple[int, ...], bool]] = {}
+    steps_remaining = MAX_POM_EXPANSION_STEPS
 
-    def _expand(expr: str, stack: frozenset[str], depth: int) -> str | None:
-        if depth > 8 or len(expr) > MAX_POM_RESOLVED_VALUE_CHARS:
-            return None
+    def _expand(
+        expr: str,
+        stack: frozenset[str],
+        depth: int,
+    ) -> tuple[str | None, tuple[int, ...], bool]:
+        nonlocal steps_remaining
+        steps_remaining -= 1
+        if steps_remaining < 0 or depth > 8 or len(expr) > MAX_POM_RESOLVED_VALUE_CHARS:
+            return None, (), False
         if "${" not in expr:
-            return expr
+            return expr, (), False
 
         pieces: list[str] = []
+        local_lines: list[int] = []
+        hit_cycle = False
         cursor = 0
         total_len = 0
         for match in _POM_PROP_RE.finditer(expr):
@@ -1325,19 +1407,31 @@ def _resolve_pom_property(
             pieces.append(literal_prefix)
             total_len += len(literal_prefix)
             if total_len > MAX_POM_RESOLVED_VALUE_CHARS:
-                return None
+                return None, tuple(dict.fromkeys(local_lines)), hit_cycle
 
             prop_key = match.group(1)
             if prop_key in stack:
+                hit_cycle = True
                 raw_token = match.group(0)
                 pieces.append(raw_token)
                 total_len += len(raw_token)
             elif prop_key in props:
                 if prop_lines is not None and prop_key in prop_lines:
-                    used_lines.append(prop_lines[prop_key])
-                sub_val = _expand(props[prop_key], stack | {prop_key}, depth + 1)
+                    local_lines.append(prop_lines[prop_key])
+                if prop_key in memo:
+                    sub_val, cached_lines, sub_cycle = memo[prop_key]
+                else:
+                    sub_val, cached_lines, sub_cycle = _expand(
+                        props[prop_key],
+                        stack | {prop_key},
+                        depth + 1,
+                    )
+                    if not sub_cycle:
+                        memo[prop_key] = (sub_val, cached_lines, False)
+                local_lines.extend(cached_lines)
+                hit_cycle = hit_cycle or sub_cycle
                 if sub_val is None:
-                    return None
+                    return None, tuple(dict.fromkeys(local_lines)), hit_cycle
                 pieces.append(sub_val)
                 total_len += len(sub_val)
             else:
@@ -1346,22 +1440,40 @@ def _resolve_pom_property(
                 total_len += len(raw_token)
 
             if total_len > MAX_POM_RESOLVED_VALUE_CHARS:
-                return None
+                return None, tuple(dict.fromkeys(local_lines)), hit_cycle
             cursor = match.end()
 
         suffix = expr[cursor:]
         if total_len + len(suffix) > MAX_POM_RESOLVED_VALUE_CHARS:
-            return None
+            return None, tuple(dict.fromkeys(local_lines)), hit_cycle
         pieces.append(suffix)
-        return "".join(pieces)
+        return "".join(pieces), tuple(dict.fromkeys(local_lines)), hit_cycle
 
     cleaned = value.strip()
-    expanded = _expand(cleaned, frozenset(), 0)
+    expanded, used_lines, _ = _expand(cleaned, frozenset(), 0)
     if expanded is None:
-        return cleaned[:MAX_POM_RESOLVED_VALUE_CHARS] + "${overflow}", tuple(
-            dict.fromkeys(used_lines)
-        )
-    return expanded, tuple(dict.fromkeys(used_lines))
+        return cleaned[:MAX_POM_RESOLVED_VALUE_CHARS] + "${overflow}", used_lines
+    return expanded, used_lines
+
+
+_POM_NON_PROJECT_SECTIONS: frozenset[str] = frozenset(
+    {
+        "build",
+        "profiles",
+        "reporting",
+        "repositories",
+        "pluginRepositories",
+        "distributionManagement",
+        "scm",
+        "organization",
+        "developers",
+        "contributors",
+        "licenses",
+        "mailingLists",
+        "issueManagement",
+        "ciManagement",
+    }
+)
 
 
 def _index_pom_lines(
@@ -1380,16 +1492,23 @@ def _index_pom_lines(
     in_props = False
     in_parent = False
     in_dep_mgmt = False
+    other_section_stack: list[str] = []
     current_dep_start: int | None = None
     current_raw_group = ""
     current_raw_art = ""
 
-    prop_tag_re = re.compile(r"<([A-Za-z0-9_.-]+)>\s*[^<]+\s*</\1>")
+    prop_tag_re = re.compile(r"<([A-Za-z0-9_.-]+)>\s*[^<]*\s*</\1>")
     grp_re = re.compile(r"<groupId>\s*([^<\s]+)\s*</groupId>")
     art_re = re.compile(r"<artifactId>\s*([^<\s]+)\s*</artifactId>")
     ver_re = re.compile(r"<version>\s*([^<\s]+)\s*</version>")
 
     for ln, raw_line in enumerate(content.splitlines(), start=1):
+        for sec in _POM_NON_PROJECT_SECTIONS:
+            if f"<{sec}>" in raw_line or f"<{sec} " in raw_line:
+                other_section_stack.append(sec)
+            if f"</{sec}>" in raw_line and sec in other_section_stack:
+                other_section_stack.remove(sec)
+
         if "<properties>" in raw_line or "<properties " in raw_line:
             in_props = True
         if "</properties>" in raw_line:
@@ -1403,6 +1522,7 @@ def _index_pom_lines(
             in_parent = True
         if "</parent>" in raw_line:
             in_parent = False
+            continue
 
         if "<dependencyManagement>" in raw_line or "<dependencyManagement " in raw_line:
             in_dep_mgmt = True
@@ -1415,17 +1535,21 @@ def _index_pom_lines(
             current_dep_start = ln
             current_raw_group = ""
             current_raw_art = ""
-        elif current_dep_start is None and not in_props:
-            if ver_re.search(raw_line) is not None and (
-                in_parent or "project.version" not in prop_lines
-            ):
-                prop_lines.setdefault("project.version", ln)
-                prop_lines.setdefault("pom.version", ln)
-            if grp_re.search(raw_line) is not None and (
-                in_parent or "project.groupId" not in prop_lines
-            ):
-                prop_lines.setdefault("project.groupId", ln)
-                prop_lines.setdefault("pom.groupId", ln)
+        elif current_dep_start is None and not in_props and not other_section_stack:
+            if ver_re.search(raw_line) is not None:
+                if in_parent:
+                    prop_lines.setdefault("project.version", ln)
+                    prop_lines.setdefault("pom.version", ln)
+                elif not in_dep_mgmt:
+                    prop_lines["project.version"] = ln
+                    prop_lines["pom.version"] = ln
+            if grp_re.search(raw_line) is not None:
+                if in_parent:
+                    prop_lines.setdefault("project.groupId", ln)
+                    prop_lines.setdefault("pom.groupId", ln)
+                elif not in_dep_mgmt:
+                    prop_lines["project.groupId"] = ln
+                    prop_lines["pom.groupId"] = ln
 
         if current_dep_start is not None:
             gm = grp_re.search(raw_line)
@@ -1587,6 +1711,7 @@ def _extract_dependencies_from_added_lines(
         return _parse_go_sum(file_path, "", numbered_lines=added_lines)
 
     run_parsed: list[LockedDependency] = []
+    unparsed_lines: list[tuple[int, str]] = []
     for run in _contiguous_line_runs(added_lines):
         synthetic_text = "\n".join(text for _, text in run)
         first_line = run[0][0]
@@ -1594,6 +1719,9 @@ def _extract_dependencies_from_added_lines(
             parsed = parse_dependency_manifest(file_path, synthetic_text)
         except (ValueError, yaml.YAMLError, ET.ParseError):
             parsed = []
+        if not parsed:
+            unparsed_lines.extend(run)
+            continue
         for item in parsed:
             mapped_line = run[min(item.line - 1, len(run) - 1)][0] if item.line >= 1 else first_line
             mapped_related = tuple(
@@ -1616,14 +1744,14 @@ def _extract_dependencies_from_added_lines(
                     related_lines=mapped_related,
                 )
             )
-    if run_parsed:
+    if not unparsed_lines:
         return _deduplicate_dependencies(run_parsed)
 
     # Fallback stanza/line heuristic for partial TOML / JSON / go.mod diff hunks
     fallback: list[LockedDependency] = []
     if manifest_format == "go.mod":
         mod_re = re.compile(r"^\s*(?:require\s+)?([A-Za-z0-9._-]+/[A-Za-z0-9._/-]+)\s+(v\d+\.\S+)")
-        for ln, text in added_lines:
+        for ln, text in unparsed_lines:
             no_comment = text.split("//", 1)[0].strip()
             m = mod_re.match(no_comment)
             if m is not None:
@@ -1645,7 +1773,7 @@ def _extract_dependencies_from_added_lines(
         pending_name: tuple[int, str] | None = None
         name_re = re.compile(r'^\s*name\s*=\s*["\']([^"\']+)["\']')
         ver_re = re.compile(r'^\s*version\s*=\s*["\']([^"\']+)["\']')
-        for ln, text in added_lines:
+        for ln, text in unparsed_lines:
             if pending_name is not None and ln != pending_name[0] + 1:
                 pending_name = None
             if text.strip() == "[[package]]":
@@ -1675,7 +1803,7 @@ def _extract_dependencies_from_added_lines(
         pending_pkg: tuple[int, int, str] | None = None
         key_re = re.compile(r'^\s*"([^"]*node_modules/[^"]+)"\s*:\s*\{')
         ver_re = re.compile(r'^\s*"version"\s*:\s*"([^"]+)"')
-        for ln, text in added_lines:
+        for ln, text in unparsed_lines:
             if pending_pkg is not None and (
                 ln != pending_pkg[1] + 1 or "}" in text or '"link": true' in text.lower()
             ):
@@ -1705,7 +1833,7 @@ def _extract_dependencies_from_added_lines(
                 pending_pkg = None
             elif pending_pkg is not None:
                 pending_pkg = (pending_pkg[0], ln, pending_pkg[2])
-    return _deduplicate_dependencies(fallback)
+    return _deduplicate_dependencies([*run_parsed, *fallback])
 
 
 def _deduplicate_dependencies(deps: Iterable[LockedDependency]) -> list[LockedDependency]:

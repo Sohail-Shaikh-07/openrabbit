@@ -746,3 +746,144 @@ async def test_sca_regression_fixes_for_pom_properties_go_replace_spdx_and_osv_h
         trunc_report = await OSVScanner(http_client=trunc_client).scan(req_deps)
     assert trunc_report.online_query_succeeded is False
     assert trunc_report.to_tool_run_result().status == ToolStatus.unavailable
+
+
+def test_pom_empty_dag_memoization_parent_override_yarn_stanza_npm_v1_tree_and_mixed_runs() -> None:
+    # 1. Empty-whitespace POM property DAG completes instantaneously via memoization + step budget
+    empty_dag_pom = """<project>
+  <properties>
+    <e0>   </e0>
+    <e1>${e0}${e0}${e0}${e0}${e0}${e0}${e0}${e0}</e1>
+    <e2>${e1}${e1}${e1}${e1}${e1}${e1}${e1}${e1}</e2>
+    <e3>${e2}${e2}${e2}${e2}${e2}${e2}${e2}${e2}</e3>
+    <e4>${e3}${e3}${e3}${e3}${e3}${e3}${e3}${e3}</e4>
+    <e5>${e4}${e4}${e4}${e4}${e4}${e4}${e4}${e4}</e5>
+    <e6>${e5}${e5}${e5}${e5}${e5}${e5}${e5}${e5}</e6>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>com.demo</groupId>
+      <artifactId>fast-lib</artifactId>
+      <version>1.2.3${e6}</version>
+    </dependency>
+  </dependencies>
+</project>
+"""
+    dag_deps = parse_dependency_manifest("pom.xml", empty_dag_pom)
+    assert len(dag_deps) == 1
+    assert dag_deps[0].version == "1.2.3"
+
+    # 2. Project <version>/<groupId> overrides <parent> provenance when changed in PR
+    parent_override_pom = "\n".join(
+        [
+            "<project>",
+            "  <parent>",
+            "    <groupId>com.parent</groupId>",
+            "    <artifactId>parent-pom</artifactId>",
+            "    <version>1.0.0</version>",
+            "  </parent>",
+            "  <groupId>com.child</groupId>",
+            "  <artifactId>child-app</artifactId>",
+            "  <version>2.4.0</version>",
+            "  <dependencies>",
+            "    <dependency>",
+            "      <groupId>${project.groupId}</groupId>",
+            "      <artifactId>shared-core</artifactId>",
+            "      <version>${project.version}</version>",
+            "    </dependency>",
+            "  </dependencies>",
+            "</project>",
+        ]
+    )
+    proj_ver_pr = SimpleNamespace(
+        files=[
+            _make_pr_file(
+                "pom.xml",
+                [(9, "  <version>2.4.0</version>")],
+                status="modified",
+                source_text=parent_override_pom,
+            )
+        ]
+    )
+    proj_extracted = extract_pr_dependencies(proj_ver_pr)
+    assert len(proj_extracted) == 1
+    assert proj_extracted[0].name == "com.child:shared-core"
+    assert proj_extracted[0].version == "2.4.0"
+
+    # 3. Yarn version-line-only edit is matched via stanza related_lines
+    yarn_src = "\n".join(
+        [
+            '"lodash@^4.17.0":',
+            '  version "4.17.20"',
+            '  resolved "https://registry.yarnpkg.com/lodash/-/lodash-4.17.20.tgz"',
+        ]
+    )
+    yarn_pr = SimpleNamespace(
+        files=[
+            _make_pr_file(
+                "yarn.lock",
+                [(2, '  version "4.17.20"')],
+                status="modified",
+                source_text=yarn_src,
+            )
+        ]
+    )
+    yarn_extracted = extract_pr_dependencies(yarn_pr)
+    assert [(d.name, d.version) for d in yarn_extracted] == [("lodash", "4.17.20")]
+
+    # 4. npm v1 nested duplicate package names track distinct JSON tree spans
+    npm_v1_nested = "\n".join(
+        [
+            "{",
+            '  "lockfileVersion": 1,',
+            '  "dependencies": {',
+            '    "qs": {',
+            '      "version": "6.11.0"',
+            "    },",
+            '    "express": {',
+            '      "version": "4.18.2",',
+            '      "dependencies": {',
+            '        "qs": {',
+            '          "version": "6.5.2"',
+            "        }",
+            "      }",
+            "    }",
+            "  }",
+            "}",
+        ]
+    )
+    npm_v1_pr = SimpleNamespace(
+        files=[
+            _make_pr_file(
+                "package-lock.json",
+                [(11, '          "version": "6.5.2"')],
+                status="modified",
+                source_text=npm_v1_nested,
+            )
+        ]
+    )
+    v1_extracted = extract_pr_dependencies(npm_v1_pr)
+    assert [(d.name, d.version) for d in v1_extracted] == [("qs", "6.5.2")]
+
+    # 5. Diff-only poetry.lock with one full stanza run + one partial name/version run keeps both
+    mixed_toml_pr = SimpleNamespace(
+        files=[
+            _make_pr_file(
+                "poetry.lock",
+                [
+                    (10, "[[package]]"),
+                    (11, 'name = "requests"'),
+                    (12, 'version = "2.31.0"'),
+                    (40, 'name = "urllib3"'),
+                    (41, 'version = "1.26.5"'),
+                ],
+                status="modified",
+                source_text=None,
+            )
+        ]
+    )
+    mixed_extracted = extract_pr_dependencies(mixed_toml_pr)
+    assert {(d.normalized_name, d.version) for d in mixed_extracted} == {
+        ("requests", "2.31.0"),
+        ("urllib3", "1.26.5"),
+    }
