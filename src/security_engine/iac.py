@@ -578,25 +578,53 @@ class _YamlNode:
         return pair[1] if pair is not None else None
 
 
+_MAX_YAML_COMPOSED_NODES = 100_000
+
+
 def _compose_yaml_node(
     text: str,
     *,
     line_offset: int = 0,
     max_depth: int = 64,
+    max_nodes: int = _MAX_YAML_COMPOSED_NODES,
 ) -> _YamlNode | None:
+    """Compose ``text`` into a line-annotated tree.
+
+    Raises :class:`yaml.YAMLError` for malformed input, excessive nesting
+    (including parser ``RecursionError``), alias cycles, or node budgets.
+    Alias targets are converted once and shared, so anchor fan-out cannot
+    expand exponentially.
+    """
     loader = yaml.SafeLoader(text)
     try:
-        root = loader.get_single_node()
+        try:
+            root = loader.get_single_node()
+        except RecursionError as exc:
+            raise yaml.YAMLError("YAML nesting depth exceeds parser recursion limit") from exc
         if root is None:
             return None
         active_ids: set[int] = set()
+        converted: dict[int, _YamlNode] = {}
+        node_budget = [max_nodes]
 
         def _convert(node: yaml.Node, depth: int) -> _YamlNode:
             if depth > max_depth:
                 raise yaml.YAMLError("YAML nesting depth exceeds safety limit")
             node_id = id(node)
+            cached = converted.get(node_id)
+            if cached is not None:
+                return cached
             if node_id in active_ids:
                 raise yaml.YAMLError("Cyclic YAML alias detected")
+            node_budget[0] -= 1
+            if node_budget[0] < 0:
+                raise yaml.YAMLError("YAML document exceeds node budget")
+            result = _convert_uncached(node, depth)
+            converted[node_id] = result
+            return result
+
+        def _convert_uncached(node: yaml.Node, depth: int) -> _YamlNode:
+            node_id = id(node)
 
             start_ln = node.start_mark.line + 1 + line_offset
             raw_end = node.end_mark.line + (
@@ -664,7 +692,10 @@ def _compose_yaml_node(
                 items=[],
             )
 
-        return _convert(root, 0)
+        try:
+            return _convert(root, 0)
+        except RecursionError as exc:
+            raise yaml.YAMLError("YAML nesting depth exceeds recursion limit") from exc
     finally:
         loader.dispose()  # type: ignore[no-untyped-call]
 
@@ -879,11 +910,9 @@ def _scan_actions_step_nodes(
                     )
                 )
 
-            active_script = "\n".join(
-                sl for sl in run_val.splitlines() if not sl.lstrip().startswith("#")
-            )
+            # GitHub substitutes `${{ }}` before the shell runs, so shell comment lines are still injectable
             expr_cursor = run_start_ln
-            for expr_m in _ACTIONS_EXPR_RE.finditer(active_script):
+            for expr_m in _ACTIONS_EXPR_RE.finditer(run_val):
                 untrusted = _UNTRUSTED_GH_CONTEXT_RE.search(expr_m.group("expr"))
                 if untrusted is None:
                     continue
@@ -959,8 +988,6 @@ def _scan_actions_run_blocks_in_lines(
                 block_lines.append((idx + 1, sub_line))
                 idx += 1
             for ln, b_text in block_lines:
-                if b_text.lstrip().startswith("#"):
-                    continue
                 for expr_m in _ACTIONS_EXPR_RE.finditer(b_text):
                     untrusted = _UNTRUSTED_GH_CONTEXT_RE.search(expr_m.group("expr"))
                     if untrusted is not None:
@@ -1641,6 +1668,36 @@ def _scan_k8s_object_node(
             )
         )
 
+    pod_non_root_entry = (
+        pod_sec_ctx_node.entry("runAsNonRoot")
+        if pod_sec_ctx_node is not None and isinstance(pod_sec_ctx_node.value, dict)
+        else None
+    )
+    if (
+        pod_non_root_entry is not None
+        and pod_non_root_entry[1].value is False
+        and (
+            not all_containers
+            or any(
+                not isinstance(cn.value.get("securityContext"), dict)
+                or "runAsNonRoot" not in cn.value["securityContext"]
+                for _, cn in all_containers
+            )
+        )
+    ):
+        ln = pod_non_root_entry[0].start_line
+        detections.append(
+            IaCDetection(
+                rule=RULE_K8S_INSECURE_SECURITY_CONTEXT,
+                target_kind="kubernetes",
+                file=file_path,
+                line=ln,
+                resource=resource_id,
+                detail="Pod `securityContext` disables non-root enforcement (`runAsNonRoot: false`)",
+                related_lines=(ln,),
+            )
+        )
+
     for c_name, c_node in all_containers:
         c_res = f"{resource_id}:{c_name}"
         name_entry = c_node.entry("name")
@@ -1785,12 +1842,28 @@ class _HCLBlock:
     is_map: bool = False
 
 
+_HCL_HEREDOC_OPEN_RE = re.compile(r"<<-?\s*(?P<ident>[A-Za-z_][A-Za-z0-9_-]*)\s*$")
+
+
 def _strip_hcl_comments_preserving_lines(lines: Sequence[str]) -> list[str]:
-    """Strip ``#``, ``//``, and ``/* ... */`` comments outside double-quoted strings."""
+    """Strip comments and heredoc bodies from HCL while preserving line numbering.
+
+    ``#``, ``//``, and ``/* ... */`` comments outside double-quoted strings are
+    removed. ``<<EOF`` / ``<<-EOF`` heredoc openers are replaced with an empty
+    string literal and their bodies (plus terminator) are blanked, so text
+    inside heredocs never feeds attribute checks or brace-depth parsing.
+    """
     cleaned_lines: list[str] = []
     in_block_comment = False
+    heredoc_ident: str | None = None
 
     for raw in lines:
+        if heredoc_ident is not None:
+            if raw.strip() == heredoc_ident:
+                heredoc_ident = None
+            cleaned_lines.append("")
+            continue
+
         out: list[str] = []
         in_string = False
         escaped = False
@@ -1838,7 +1911,12 @@ def _strip_hcl_comments_preserving_lines(lines: Sequence[str]) -> list[str]:
             out.append(ch)
             idx += 1
 
-        cleaned_lines.append("".join(out))
+        cleaned = "".join(out)
+        heredoc_m = _HCL_HEREDOC_OPEN_RE.search(cleaned)
+        if heredoc_m is not None and not in_block_comment:
+            heredoc_ident = heredoc_m.group("ident")
+            cleaned = cleaned[: heredoc_m.start()] + '""'
+        cleaned_lines.append(cleaned)
     return cleaned_lines
 
 
@@ -2066,6 +2144,46 @@ def _inspect_hcl_ingress_blocks(
     return detections
 
 
+_HCL_SOURCE_CIDR_ATTR_RE = re.compile(
+    r"(?i)\b(?:cidr_blocks|ipv6_cidr_blocks|cidr_ipv4|cidr_ipv6|source_ranges"
+    r"|source_address_prefix(?:es)?)\s*=\s*"
+)
+_HCL_ANY_SOURCE_PREFIX_RE = re.compile(r'(?i)"(?:\*|Internet|Any)"')
+
+
+def _find_world_source_cidr_line(block_lines: Sequence[tuple[int, str]]) -> int | None:
+    """Return the line of a world-open CIDR inside a *source* CIDR attribute only.
+
+    Free-text attributes such as ``description`` are ignored, and multi-line
+    ``cidr_blocks = [ ... ]`` lists are followed until their closing bracket.
+    """
+    list_depth = 0
+    for ln, text in block_lines:
+        segments: list[str] = []
+        if list_depth > 0:
+            close_idx = text.find("]")
+            segments.append(text if close_idx < 0 else text[:close_idx])
+            if close_idx >= 0:
+                list_depth = 0
+        for attr_m in _HCL_SOURCE_CIDR_ATTR_RE.finditer(text):
+            value_part = text[attr_m.end() :]
+            if value_part.startswith("["):
+                close_idx = value_part.find("]")
+                if close_idx < 0:
+                    segments.append(value_part)
+                    list_depth = 1
+                else:
+                    segments.append(value_part[: close_idx + 1])
+            else:
+                str_m = re.match(r'"[^"]*"', value_part)
+                if str_m is not None:
+                    segments.append(str_m.group(0))
+        for seg in segments:
+            if _WORLD_CIDR_RE.search(seg) is not None or _HCL_ANY_SOURCE_PREFIX_RE.search(seg):
+                return ln
+    return None
+
+
 def _evaluate_hcl_firewall_rule(
     file_path: str,
     block: _HCLBlock,
@@ -2082,13 +2200,7 @@ def _evaluate_hcl_firewall_rule(
     if re.search(r'(?i)\baccess\s*=\s*"deny"', body_text):
         return None
 
-    cidr_line: int | None = None
-    for ln, text in block.lines:
-        if _WORLD_CIDR_RE.search(text) is not None or re.search(
-            r'(?i)\bsource_address_prefix\s*=\s*"(?:\*|Internet)"', text
-        ):
-            cidr_line = ln
-            break
+    cidr_line = _find_world_source_cidr_line(block.lines)
     if cidr_line is None:
         return None
 

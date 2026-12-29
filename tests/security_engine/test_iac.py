@@ -178,7 +178,6 @@ jobs:
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
-          # ${{ github.event.pull_request.body }} inside shell comment is inert
           printf '%s\\n' "$PR_TITLE"
 """
     assert scan_iac_text(".github/workflows/safe.yml", safe_workflow) == []
@@ -678,3 +677,78 @@ spec:
     assert [(d.line, d.resource, d.rule.rule_id) for d in dup_dets] == [
         (pub_line, "aws_db_instance.main", "IAC009")
     ]
+
+
+def test_macroscope_round2_comment_injection_pod_nonroot_heredoc_description_and_yaml_bombs() -> (
+    None
+):
+    # 1. `${{ }}` on a shell comment line is still substituted by GitHub before the shell runs
+    wf = """name: Triage
+on: issues
+jobs:
+  echo:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          # ${{ github.event.issue.title }}
+          echo done
+"""
+    wf_dets = scan_iac_text(".github/workflows/triage.yml", wf)
+    assert [(d.line, d.rule.rule_id) for d in wf_dets] == [(8, "IAC002")]
+
+    # 2. Pod-level `runAsNonRoot: false` without container override is reported
+    k8s = """apiVersion: v1
+kind: Pod
+metadata:
+  name: legacy
+spec:
+  securityContext:
+    runAsNonRoot: false
+  containers:
+    - name: app
+      image: ghcr.io/acme/app:1.0.0
+"""
+    k8s_dets = scan_iac_text("k8s/legacy.yaml", k8s)
+    assert [(d.line, d.rule.rule_id) for d in k8s_dets] == [(7, "IAC008")]
+
+    # 3. HCL heredoc content is ignored; `description` containing 0.0.0.0/0 is not a source CIDR
+    hcl = """resource "aws_iam_policy" "doc" {
+  policy = <<EOF
+{ "note": "encrypted = false" }
+encrypted = false
+EOF
+}
+
+resource "aws_security_group" "private" {
+  ingress {
+    description = "never allow 0.0.0.0/0 here"
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["10.0.0.0/8"]
+  }
+
+  ingress {
+    from_port = 5432
+    to_port   = 5432
+    protocol  = "tcp"
+    cidr_blocks = [
+      "10.1.0.0/16",
+      "0.0.0.0/0",
+    ]
+  }
+}
+"""
+    hcl_dets = scan_iac_text("infra/private.tf", hcl)
+    assert [(d.line, d.rule.rule_id) for d in hcl_dets] == [(23, "IAC009")]
+
+    # 4. Exponential alias fan-out ("billion laughs") and deep nesting fail safely instead of hanging/crashing
+    laughs = ["name: bomb", "on: push", 'a0: &a0 ["x"]']
+    for idx in range(1, 30):
+        refs = ", ".join([f"*a{idx - 1}"] * 9)
+        laughs.append(f"a{idx}: &a{idx} [{refs}]")
+    laughs.append("jobs: {}")
+    assert scan_iac_text(".github/workflows/bomb.yml", "\n".join(laughs) + "\n") == []
+
+    deep = "name: deep\non: push\njobs: " + "[" * 5000 + "]" * 5000 + "\n"
+    assert scan_iac_text(".github/workflows/deep.yml", deep) == []
