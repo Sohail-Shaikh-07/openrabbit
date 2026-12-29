@@ -35,6 +35,7 @@ from security_engine.diff_utils import extract_added_lines, extract_file_path
 logger = logging.getLogger(__name__)
 
 _SECRET_RULE_TAG_RE = re.compile(r"\[(SEC\d{3})\]")
+_DETERMINISTIC_RULE_TAG_RE = re.compile(r"\[((?:SEC|SCA|IAC)\d{3})\]")
 
 _PROMPT_TEMPLATE = """You are OpenRabbit's security review agent. Review the pull request like a senior application security engineer protecting a private production codebase.
 
@@ -135,9 +136,11 @@ def _scrub_finding_secrets(finding: Finding) -> Finding:
 
 
 def _detect_preflight_findings(pr_payload: object) -> list[Finding]:
+    from security_engine.iac import scan_pr_iac
     from security_engine.secrets import scan_pr_secrets
 
     findings: list[Finding] = [detection.to_finding() for detection in scan_pr_secrets(pr_payload)]
+    findings.extend(detection.to_finding() for detection in scan_pr_iac(pr_payload))
     files = getattr(pr_payload, "files", None)
     if not isinstance(files, list):
         return findings
@@ -250,20 +253,25 @@ def _extract_secret_rule_tag(finding: Finding) -> str | None:
     return match.group(1) if match is not None else None
 
 
+def _extract_deterministic_rule_tag(finding: Finding) -> str | None:
+    match = _DETERMINISTIC_RULE_TAG_RE.search(finding.title)
+    return match.group(1) if match is not None else None
+
+
 def _merge_preflight_findings(
     model_findings: list[Finding],
     preflight_findings: list[Finding],
 ) -> list[Finding]:
-    deterministic_secrets = [
-        item for item in preflight_findings if _extract_secret_rule_tag(item) is not None
+    deterministic_rules = [
+        item for item in preflight_findings if _extract_deterministic_rule_tag(item) is not None
     ]
     other_preflight = [
-        item for item in preflight_findings if _extract_secret_rule_tag(item) is None
+        item for item in preflight_findings if _extract_deterministic_rule_tag(item) is None
     ]
 
-    merged: list[Finding] = list(deterministic_secrets)
+    merged: list[Finding] = list(deterministic_rules)
     for model in model_findings:
-        if any(_same_security_issue(model, secret) for secret in deterministic_secrets):
+        if any(_same_security_issue(model, det) for det in deterministic_rules):
             continue
         merged.append(model)
     for preflight in other_preflight:
@@ -326,8 +334,8 @@ def _same_security_issue(a: Finding, b: Finding) -> bool:
     if a.file != b.file:
         return False
 
-    a_tag = _extract_secret_rule_tag(a)
-    b_tag = _extract_secret_rule_tag(b)
+    a_tag = _extract_deterministic_rule_tag(a)
+    b_tag = _extract_deterministic_rule_tag(b)
     if a_tag is not None and b_tag is not None:
         return a.line == b.line and a_tag == b_tag and a.reason == b.reason
 
