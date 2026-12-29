@@ -28,7 +28,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
@@ -560,16 +560,132 @@ def _find_line_matching(
     return max(1, start_line)
 
 
-def _workflow_triggers_pr_target(workflow: Mapping[Any, Any]) -> bool:
-    # Note: PyYAML (YAML 1.1) parses unquoted `on:` as boolean `True`!
-    on_block = workflow.get("on") if "on" in workflow else workflow.get(True)
-    if isinstance(on_block, str):
-        return on_block.strip() == "pull_request_target"
-    if isinstance(on_block, list):
-        return any(str(item).strip() == "pull_request_target" for item in on_block)
-    if isinstance(on_block, dict):
-        return "pull_request_target" in on_block
-    return False
+@dataclass
+class _YamlNode:
+    """Line-preserving safe YAML AST node."""
+
+    value: Any
+    start_line: int
+    end_line: int
+    entries: dict[Any, tuple[_YamlNode, _YamlNode]]
+    items: list[_YamlNode]
+
+    def entry(self, key: Any) -> tuple[_YamlNode, _YamlNode] | None:
+        return self.entries.get(key)
+
+    def val_node(self, key: Any) -> _YamlNode | None:
+        pair = self.entries.get(key)
+        return pair[1] if pair is not None else None
+
+
+def _compose_yaml_node(
+    text: str,
+    *,
+    line_offset: int = 0,
+    max_depth: int = 64,
+) -> _YamlNode | None:
+    loader = yaml.SafeLoader(text)
+    try:
+        root = loader.get_single_node()
+        if root is None:
+            return None
+        active_ids: set[int] = set()
+
+        def _convert(node: yaml.Node, depth: int) -> _YamlNode:
+            if depth > max_depth:
+                raise yaml.YAMLError("YAML nesting depth exceeds safety limit")
+            node_id = id(node)
+            if node_id in active_ids:
+                raise yaml.YAMLError("Cyclic YAML alias detected")
+
+            start_ln = node.start_mark.line + 1 + line_offset
+            raw_end = node.end_mark.line + (
+                0 if node.end_mark.column == 0 and node.end_mark.line > node.start_mark.line else 1
+            )
+            end_ln = max(start_ln, raw_end + line_offset)
+
+            if isinstance(node, yaml.MappingNode):
+                active_ids.add(node_id)
+                try:
+                    loader.flatten_mapping(node)
+                    val_dict: dict[Any, Any] = {}
+                    entries: dict[Any, tuple[_YamlNode, _YamlNode]] = {}
+                    for k_raw, v_raw in node.value:
+                        k_node = _convert(k_raw, depth + 1)
+                        v_node = _convert(v_raw, depth + 1)
+                        try:
+                            hash(k_node.value)
+                        except TypeError as exc:
+                            # Match yaml.safe_load: unhashable keys (e.g. Helm `{{ ... }}`) are invalid
+                            raise yaml.YAMLError(
+                                f"Unhashable YAML mapping key at line {k_node.start_line}"
+                            ) from exc
+                        val_dict[k_node.value] = v_node.value
+                        entries[k_node.value] = (k_node, v_node)
+                    return _YamlNode(
+                        value=val_dict,
+                        start_line=start_ln,
+                        end_line=end_ln,
+                        entries=entries,
+                        items=[],
+                    )
+                finally:
+                    active_ids.discard(node_id)
+
+            if isinstance(node, yaml.SequenceNode):
+                active_ids.add(node_id)
+                try:
+                    items = [_convert(child, depth + 1) for child in node.value]
+                    return _YamlNode(
+                        value=[it.value for it in items],
+                        start_line=start_ln,
+                        end_line=end_ln,
+                        entries={},
+                        items=items,
+                    )
+                finally:
+                    active_ids.discard(node_id)
+
+            if isinstance(node, yaml.ScalarNode):
+                scalar_val = loader.construct_object(node, deep=False)
+                return _YamlNode(
+                    value=scalar_val,
+                    start_line=start_ln,
+                    end_line=end_ln,
+                    entries={},
+                    items=[],
+                )
+
+            return _YamlNode(
+                value=None,
+                start_line=start_ln,
+                end_line=end_ln,
+                entries={},
+                items=[],
+            )
+
+        return _convert(root, 0)
+    finally:
+        loader.dispose()  # type: ignore[no-untyped-call]
+
+
+def _resolve_pr_target_trigger(root_node: _YamlNode) -> tuple[bool, int]:
+    # Note: PyYAML (YAML 1.1) parses unquoted `on:` as boolean `True`.
+    on_entry = root_node.entry("on") or root_node.entry(True)
+    if on_entry is None:
+        return False, 1
+    on_key, on_val = on_entry
+    if isinstance(on_val.value, str) and on_val.value.strip() == "pull_request_target":
+        return True, on_val.start_line
+    if isinstance(on_val.value, list):
+        for item_node in on_val.items:
+            if str(item_node.value).strip() == "pull_request_target":
+                return True, item_node.start_line
+    if isinstance(on_val.value, dict):
+        prt_entry = on_val.entry("pull_request_target")
+        if prt_entry is not None:
+            return True, prt_entry[0].start_line
+    return False, on_key.start_line
 
 
 def _scan_github_actions_workflow(
@@ -578,23 +694,24 @@ def _scan_github_actions_workflow(
     lines: Sequence[str],
 ) -> tuple[list[IaCDetection], bool]:
     try:
-        loaded = yaml.safe_load(content)
+        root_node = _compose_yaml_node(content)
     except yaml.YAMLError as exc:
         logger.warning("Skipping malformed GitHub Actions YAML %s: %s", file_path, exc)
         return [], False
-    if not isinstance(loaded, dict):
+    if root_node is None or not isinstance(root_node.value, dict):
         return [], False
 
     detections: list[IaCDetection] = []
-    has_pr_target = _workflow_triggers_pr_target(loaded)
-    pr_target_line = (
-        _find_line_matching(lines, re.compile(r"\bpull_request_target\b")) if has_pr_target else 1
-    )
+    has_pr_target, pr_target_line = _resolve_pr_target_trigger(root_node)
 
     # Top-level permissions: write-all
-    top_perms = loaded.get("permissions")
-    if isinstance(top_perms, str) and top_perms.strip().lower() == "write-all":
-        perm_ln = _find_line_matching(lines, re.compile(r"(?i)^\s*permissions\s*:\s*write-all\b"))
+    top_perm_entry = root_node.entry("permissions")
+    if (
+        top_perm_entry is not None
+        and isinstance(top_perm_entry[1].value, str)
+        and top_perm_entry[1].value.strip().lower() == "write-all"
+    ):
+        perm_ln = top_perm_entry[0].start_line
         detections.append(
             IaCDetection(
                 rule=RULE_ACTIONS_PERMISSIONS_OR_UNPINNED,
@@ -607,46 +724,23 @@ def _scan_github_actions_workflow(
             )
         )
 
-    # Line-accurate scan of `run:` blocks, `uses:` refs, job `permissions: write-all`,
-    # and `pull_request_target` untrusted checkouts
-    detections.extend(
-        _scan_actions_yaml_lines(
-            file_path=file_path,
-            lines=lines,
-            loaded=loaded,
-            has_pr_target=has_pr_target,
-            pr_target_line=pr_target_line,
-        )
-    )
-    return detections, True
+    jobs_node = root_node.val_node("jobs")
+    runs_node = root_node.val_node("runs")
+    scanned_structured_steps = False
 
-
-def _scan_actions_yaml_lines(
-    *,
-    file_path: str,
-    lines: Sequence[str],
-    loaded: Mapping[Any, Any],
-    has_pr_target: bool,
-    pr_target_line: int,
-) -> list[IaCDetection]:
-    detections: list[IaCDetection] = []
-
-    # 1. Inspect structured jobs/steps for `pull_request_target` untrusted checkouts & job write-all
-    jobs = loaded.get("jobs")
-    if isinstance(jobs, dict):
-        for job_id, job_cfg in jobs.items():
-            if not isinstance(job_cfg, dict):
+    if jobs_node is not None and isinstance(jobs_node.value, dict):
+        scanned_structured_steps = True
+        for job_id, (job_key_node, job_node) in jobs_node.entries.items():
+            if not isinstance(job_node.value, dict):
                 continue
-            job_header_re = re.compile(rf"^\s{{2,4}}{re.escape(str(job_id))}\s*:")
-            job_start_ln = _find_line_matching(lines, job_header_re)
-
-            job_perms = job_cfg.get("permissions")
-            if isinstance(job_perms, str) and job_perms.strip().lower() == "write-all":
-                perm_ln = _find_line_matching(
-                    lines,
-                    re.compile(r"(?i)^\s+permissions\s*:\s*write-all\b"),
-                    start_line=job_start_ln,
-                )
+            job_start_ln = job_key_node.start_line
+            job_perm_entry = job_node.entry("permissions")
+            if (
+                job_perm_entry is not None
+                and isinstance(job_perm_entry[1].value, str)
+                and job_perm_entry[1].value.strip().lower() == "write-all"
+            ):
+                perm_ln = job_perm_entry[0].start_line
                 detections.append(
                     IaCDetection(
                         rule=RULE_ACTIONS_PERMISSIONS_OR_UNPINNED,
@@ -659,125 +753,170 @@ def _scan_actions_yaml_lines(
                     )
                 )
 
-            steps = job_cfg.get("steps")
-            if not isinstance(steps, list):
-                continue
-            search_cursor = job_start_ln
-            for step_idx, step in enumerate(steps):
-                if not isinstance(step, dict):
+            steps_node = job_node.val_node("steps")
+            if steps_node is not None and isinstance(steps_node.value, list):
+                detections.extend(
+                    _scan_actions_step_nodes(
+                        file_path=file_path,
+                        lines=lines,
+                        steps_node=steps_node,
+                        resource_prefix=f"jobs.{job_id}.steps",
+                        has_pr_target=has_pr_target,
+                        pr_target_line=pr_target_line,
+                    )
+                )
+
+    if runs_node is not None and isinstance(runs_node.value, dict):
+        comp_steps = runs_node.val_node("steps")
+        if comp_steps is not None and isinstance(comp_steps.value, list):
+            scanned_structured_steps = True
+            detections.extend(
+                _scan_actions_step_nodes(
+                    file_path=file_path,
+                    lines=lines,
+                    steps_node=comp_steps,
+                    resource_prefix="runs.steps",
+                    has_pr_target=has_pr_target,
+                    pr_target_line=pr_target_line,
+                )
+            )
+
+    if not scanned_structured_steps:
+        detections.extend(_scan_actions_run_blocks_in_lines(file_path, lines))
+
+    return detections, True
+
+
+def _scan_actions_step_nodes(
+    *,
+    file_path: str,
+    lines: Sequence[str],
+    steps_node: _YamlNode,
+    resource_prefix: str,
+    has_pr_target: bool,
+    pr_target_line: int,
+) -> list[IaCDetection]:
+    detections: list[IaCDetection] = []
+    for step_idx, step_node in enumerate(steps_node.items):
+        if not isinstance(step_node.value, dict):
+            continue
+        step_res = f"{resource_prefix}[{step_idx}]"
+        uses_entry = step_node.entry("uses")
+        if uses_entry is not None and isinstance(uses_entry[1].value, str):
+            uses_key_node, uses_val_node = uses_entry
+            uses_clean = uses_val_node.value.strip()
+            step_ln = uses_key_node.start_line
+
+            if not uses_clean.startswith(("./", "docker://")):
+                m_branch = _USES_MUTABLE_BRANCH_RE.match(uses_clean)
+                if m_branch is not None:
+                    detections.append(
+                        IaCDetection(
+                            rule=RULE_ACTIONS_PERMISSIONS_OR_UNPINNED,
+                            target_kind="github_actions",
+                            file=file_path,
+                            line=step_ln,
+                            resource=step_res,
+                            detail=(
+                                f"Step references external action `{uses_clean}` via mutable "
+                                f"branch/tag `@{m_branch.group('ref')}` instead of an immutable SHA or version tag"
+                            ),
+                            related_lines=(step_ln,),
+                        )
+                    )
+
+            if has_pr_target and "actions/checkout" in uses_clean.lower():
+                with_node = step_node.val_node("with")
+                ref_entry = with_node.entry("ref") if with_node is not None else None
+                ref_val = (
+                    str(ref_entry[1].value or "")
+                    if ref_entry is not None and ref_entry[1].value is not None
+                    else ""
+                )
+                if ref_val and _UNTRUSTED_PR_CHECKOUT_REF_RE.search(ref_val) is not None:
+                    ref_ln = ref_entry[0].start_line if ref_entry is not None else step_ln
+                    detections.append(
+                        IaCDetection(
+                            rule=RULE_ACTIONS_PR_TARGET_CHECKOUT,
+                            target_kind="github_actions",
+                            file=file_path,
+                            line=ref_ln,
+                            resource=step_res,
+                            detail=(
+                                f"`pull_request_target` workflow checks out untrusted PR head "
+                                f"`{ref_val.strip()}` with privileged base-repo context"
+                            ),
+                            related_lines=(pr_target_line, step_ln, ref_ln),
+                        )
+                    )
+
+        run_entry = step_node.entry("run")
+        if run_entry is not None and isinstance(run_entry[1].value, str):
+            run_key_node, run_val_node = run_entry
+            run_val = run_val_node.value
+            run_start_ln = run_key_node.start_line
+            run_end_ln = max(run_start_ln, run_val_node.end_line)
+
+            if has_pr_target and _GH_PR_CHECKOUT_CMD_RE.search(run_val):
+                gh_ln = _find_line_matching(
+                    lines,
+                    _GH_PR_CHECKOUT_CMD_RE,
+                    start_line=run_start_ln,
+                    end_line=run_end_ln,
+                )
+                detections.append(
+                    IaCDetection(
+                        rule=RULE_ACTIONS_PR_TARGET_CHECKOUT,
+                        target_kind="github_actions",
+                        file=file_path,
+                        line=gh_ln,
+                        resource=step_res,
+                        detail=(
+                            "`pull_request_target` workflow executes `gh pr checkout` on "
+                            "untrusted pull request code"
+                        ),
+                        related_lines=(pr_target_line, run_start_ln, gh_ln),
+                    )
+                )
+
+            active_script = "\n".join(
+                sl for sl in run_val.splitlines() if not sl.lstrip().startswith("#")
+            )
+            expr_cursor = run_start_ln
+            for expr_m in _ACTIONS_EXPR_RE.finditer(active_script):
+                untrusted = _UNTRUSTED_GH_CONTEXT_RE.search(expr_m.group("expr"))
+                if untrusted is None:
                     continue
-                uses_val = step.get("uses")
-                if isinstance(uses_val, str):
-                    uses_clean = uses_val.strip()
-                    step_ln = _find_line_matching(
+                token_re = re.compile(re.escape(untrusted.group(0)))
+                expr_ln = _find_line_matching(
+                    lines,
+                    token_re,
+                    start_line=expr_cursor,
+                    end_line=run_end_ln,
+                )
+                if token_re.search(lines[expr_ln - 1]) is None:
+                    expr_ln = _find_line_matching(
                         lines,
-                        re.compile(rf"uses\s*:\s*['\"]?{re.escape(uses_clean)}['\"]?"),
-                        start_line=search_cursor,
+                        token_re,
+                        start_line=run_start_ln,
+                        end_line=run_end_ln,
                     )
-                    search_cursor = max(search_cursor, step_ln)
-
-                    if not uses_clean.startswith(("./", "docker://")):
-                        m_branch = _USES_MUTABLE_BRANCH_RE.match(uses_clean)
-                        if m_branch is not None:
-                            detections.append(
-                                IaCDetection(
-                                    rule=RULE_ACTIONS_PERMISSIONS_OR_UNPINNED,
-                                    target_kind="github_actions",
-                                    file=file_path,
-                                    line=step_ln,
-                                    resource=f"jobs.{job_id}.steps[{step_idx}]",
-                                    detail=(
-                                        f"Step references external action `{uses_clean}` via mutable "
-                                        f"branch/tag `@{m_branch.group('ref')}` instead of an immutable SHA or version tag"
-                                    ),
-                                    related_lines=(step_ln,),
-                                )
-                            )
-
-                    if has_pr_target and "actions/checkout" in uses_clean.lower():
-                        with_cfg = step.get("with")
-                        ref_val = (
-                            str(with_cfg.get("ref", "") or "") if isinstance(with_cfg, dict) else ""
-                        )
-                        if ref_val and _UNTRUSTED_PR_CHECKOUT_REF_RE.search(ref_val) is not None:
-                            ref_ln = _find_line_matching(
-                                lines,
-                                re.compile(r"\bref\s*:"),
-                                start_line=step_ln,
-                                end_line=min(len(lines), step_ln + 12),
-                            )
-                            detections.append(
-                                IaCDetection(
-                                    rule=RULE_ACTIONS_PR_TARGET_CHECKOUT,
-                                    target_kind="github_actions",
-                                    file=file_path,
-                                    line=ref_ln,
-                                    resource=f"jobs.{job_id}.steps[{step_idx}]",
-                                    detail=(
-                                        f"`pull_request_target` workflow checks out untrusted PR head "
-                                        f"`{ref_val.strip()}` with privileged base-repo context"
-                                    ),
-                                    related_lines=(pr_target_line, step_ln, ref_ln),
-                                )
-                            )
-
-                run_val = step.get("run")
-                if isinstance(run_val, str):
-                    run_header_ln = _find_line_matching(
-                        lines,
-                        re.compile(r"^\s*(?:-\s+)?run\s*:"),
-                        start_line=search_cursor,
+                expr_cursor = min(run_end_ln, expr_ln + 1)
+                detections.append(
+                    IaCDetection(
+                        rule=RULE_ACTIONS_EXPRESSION_INJECTION,
+                        target_kind="github_actions",
+                        file=file_path,
+                        line=expr_ln,
+                        resource="steps.run",
+                        detail=(
+                            f"Untrusted GitHub event expression `${{{{ {untrusted.group(0)} }}}}` "
+                            "is interpolated directly into a `run:` shell script"
+                        ),
+                        related_lines=(run_start_ln, expr_ln),
                     )
-                    search_cursor = max(search_cursor, run_header_ln)
-                    if has_pr_target and _GH_PR_CHECKOUT_CMD_RE.search(run_val):
-                        gh_ln = _find_line_matching(
-                            lines,
-                            _GH_PR_CHECKOUT_CMD_RE,
-                            start_line=run_header_ln,
-                        )
-                        detections.append(
-                            IaCDetection(
-                                rule=RULE_ACTIONS_PR_TARGET_CHECKOUT,
-                                target_kind="github_actions",
-                                file=file_path,
-                                line=gh_ln,
-                                resource=f"jobs.{job_id}.steps[{step_idx}]",
-                                detail=(
-                                    "`pull_request_target` workflow executes `gh pr checkout` on "
-                                    "untrusted pull request code"
-                                ),
-                                related_lines=(pr_target_line, gh_ln),
-                            )
-                        )
+                )
 
-                    active_script = "\n".join(
-                        sl for sl in run_val.splitlines() if not sl.lstrip().startswith("#")
-                    )
-                    for expr_m in _ACTIONS_EXPR_RE.finditer(active_script):
-                        untrusted = _UNTRUSTED_GH_CONTEXT_RE.search(expr_m.group("expr"))
-                        if untrusted is not None:
-                            expr_ln = _find_line_matching(
-                                lines,
-                                re.compile(re.escape(untrusted.group(0))),
-                                start_line=run_header_ln,
-                            )
-                            detections.append(
-                                IaCDetection(
-                                    rule=RULE_ACTIONS_EXPRESSION_INJECTION,
-                                    target_kind="github_actions",
-                                    file=file_path,
-                                    line=expr_ln,
-                                    resource="steps.run",
-                                    detail=(
-                                        f"Untrusted GitHub event expression `${{{{ {untrusted.group(0)} }}}}` "
-                                        "is interpolated directly into a `run:` shell script"
-                                    ),
-                                    related_lines=(run_header_ln, expr_ln),
-                                )
-                            )
-
-    # 2. Exact line-level scan of `run:` shell blocks (covers composite actions & inline blocks)
-    detections.extend(_scan_actions_run_blocks_in_lines(file_path, lines))
     return detections
 
 
@@ -898,72 +1037,106 @@ _DOCKER_SAFE_VAR_SUFFIXES: tuple[str, ...] = (
 )
 
 
+_DOCKER_HEREDOC_RE = re.compile(
+    r"<<(?P<strip>-?)\s*(?:'(?P<sq>[^']+)'|\"(?P<dq>[^\"]+)\"|(?P<bare>[A-Za-z_][A-Za-z0-9_-]*))"
+)
+
+
+def _extract_heredoc_delimiters(segment: str) -> list[tuple[bool, str]]:
+    out: list[tuple[bool, str]] = []
+    for match in _DOCKER_HEREDOC_RE.finditer(segment):
+        delim = match.group("sq") or match.group("dq") or match.group("bare")
+        if delim:
+            out.append((match.group("strip") == "-", delim))
+    return out
+
+
 def _iter_dockerfile_instructions(
     lines: Sequence[str],
 ) -> list[tuple[int, tuple[int, ...], str, str]]:
-    """Parse logical Dockerfile instructions across ``\\`` continuations."""
+    """Parse logical Dockerfile instructions across ``\\`` continuations and BuildKit heredocs."""
     instructions: list[tuple[int, tuple[int, ...], str, str]] = []
     acc_parts: list[str] = []
     acc_lines: list[int] = []
+    pending_heredocs: list[tuple[bool, str]] = []
+    heredoc_body: list[str] = []
 
-    for ln, raw in enumerate(lines, start=1):
+    def _flush() -> None:
+        nonlocal acc_parts, acc_lines, pending_heredocs, heredoc_body
+        if not acc_parts:
+            return
+        header = " ".join(acc_parts).strip()
+        parts = header.split(None, 1)
+        if parts:
+            rest = parts[1] if len(parts) > 1 else ""
+            if heredoc_body:
+                rest = f"{rest}\n" + "\n".join(heredoc_body) if rest else "\n".join(heredoc_body)
+            instructions.append((acc_lines[0], tuple(acc_lines), parts[0].upper(), rest))
+        acc_parts = []
+        acc_lines = []
+        pending_heredocs = []
+        heredoc_body = []
+
+    idx = 0
+    total = len(lines)
+    while idx < total:
+        ln = idx + 1
+        raw = lines[idx]
+
+        if pending_heredocs and not acc_parts:
+            idx += 1
+            continue
+
         stripped = raw.strip()
         if not stripped:
             if acc_parts:
-                joined = " ".join(acc_parts).strip()
-                parts = joined.split(None, 1)
-                if parts:
-                    instructions.append(
-                        (
-                            acc_lines[0],
-                            tuple(acc_lines),
-                            parts[0].upper(),
-                            parts[1] if len(parts) > 1 else "",
-                        )
-                    )
-                acc_parts = []
-                acc_lines = []
+                _flush()
+            idx += 1
             continue
         if stripped.startswith("#"):
             # BuildKit allows comments inside backslash-continued instructions without breaking continuation
+            idx += 1
             continue
         if stripped.endswith("\\"):
-            acc_parts.append(stripped[:-1].strip())
+            chunk = stripped[:-1].strip()
+            acc_parts.append(chunk)
             acc_lines.append(ln)
+            pending_heredocs.extend(_extract_heredoc_delimiters(chunk))
+            idx += 1
             continue
+
         acc_parts.append(stripped)
         acc_lines.append(ln)
-        joined = " ".join(acc_parts).strip()
-        parts = joined.split(None, 1)
-        if parts:
-            instructions.append(
-                (
-                    acc_lines[0],
-                    tuple(acc_lines),
-                    parts[0].upper(),
-                    parts[1] if len(parts) > 1 else "",
+        pending_heredocs.extend(_extract_heredoc_delimiters(stripped))
+        idx += 1
+
+        # Consume any BuildKit heredoc bodies opened by this logical instruction
+        while pending_heredocs and idx < total:
+            strip_tabs, delim = pending_heredocs.pop(0)
+            while idx < total:
+                h_ln = idx + 1
+                h_raw = lines[idx]
+                acc_lines.append(h_ln)
+                idx += 1
+                candidate = (
+                    h_raw.lstrip("\t").rstrip("\r\n") if strip_tabs else h_raw.rstrip("\r\n")
                 )
-            )
-        acc_parts = []
-        acc_lines = []
+                if candidate == delim or candidate.strip() == delim:
+                    break
+                heredoc_body.append(h_raw)
+
+        _flush()
 
     if acc_parts:
-        joined = " ".join(acc_parts).strip()
-        parts = joined.split(None, 1)
-        if parts:
-            instructions.append(
-                (
-                    acc_lines[0],
-                    tuple(acc_lines),
-                    parts[0].upper(),
-                    parts[1] if len(parts) > 1 else "",
-                )
-            )
+        _flush()
     return instructions
 
 
 def _is_root_user_spec(user_arg: str) -> bool:
-    primary = user_arg.strip().split()[0].split(":", 1)[0].strip().lower()
+    parts = user_arg.strip().split()
+    if not parts:
+        return False
+    primary = parts[0].split(":", 1)[0].strip().lower()
     return primary in {"root", "0"}
 
 
@@ -1053,24 +1226,42 @@ def _scan_dockerfile(
 
         if keyword == "RUN":
             if _DOCKER_PIPE_SHELL_RE.search(rest) is not None:
+                pipe_ln = next(
+                    (
+                        ln_i
+                        for ln_i in span
+                        if 1 <= ln_i <= len(lines)
+                        and _DOCKER_PIPE_SHELL_RE.search(lines[ln_i - 1]) is not None
+                    ),
+                    start_ln,
+                )
                 detections.append(
                     IaCDetection(
                         rule=RULE_DOCKERFILE_UNSAFE_RUN,
                         target_kind="dockerfile",
                         file=file_path,
-                        line=start_ln,
+                        line=pipe_ln,
                         resource="RUN",
                         detail="Dockerfile `RUN` pipes a remote `curl`/`wget` download directly into a shell without integrity verification",
                         related_lines=span,
                     )
                 )
             if _DOCKER_CHMOD_777_RE.search(rest) is not None:
+                chmod_ln = next(
+                    (
+                        ln_i
+                        for ln_i in span
+                        if 1 <= ln_i <= len(lines)
+                        and _DOCKER_CHMOD_777_RE.search(lines[ln_i - 1]) is not None
+                    ),
+                    start_ln,
+                )
                 detections.append(
                     IaCDetection(
                         rule=RULE_DOCKERFILE_UNSAFE_RUN,
                         target_kind="dockerfile",
                         file=file_path,
-                        line=start_ln,
+                        line=chmod_ln,
                         resource="RUN chmod",
                         detail="Dockerfile `RUN` sets world-writable `777` / `a+w` permissions inside image layers",
                         related_lines=span,
@@ -1122,28 +1313,11 @@ def _scan_dockerfile(
             inherited_user = stage_effective_users.get(final_base_lower)
             first_ln, first_span, first_kw, first_rest = final_stage[0]
             from_tokens = [t for t in first_rest.split() if not t.startswith("--")]
-            base_img = from_tokens[0].lower() if (first_kw == "FROM" and from_tokens) else ""
-            if inherited_user is not None:
-                if _is_root_user_spec(inherited_user):
-                    detections.append(
-                        IaCDetection(
-                            rule=RULE_DOCKERFILE_ROOT_USER,
-                            target_kind="dockerfile",
-                            file=file_path,
-                            line=first_ln,
-                            resource=f"FROM {from_tokens[0]}",
-                            detail=(
-                                f"Final Dockerfile runtime stage inherits `USER {inherited_user.strip()}` "
-                                f"from stage `{from_tokens[0]}` without dropping privileges"
-                            ),
-                            related_lines=first_span,
-                        )
-                    )
-            elif (
+            if (
                 first_kw == "FROM"
-                and base_img
-                and base_img != "scratch"
-                and not base_img.startswith("$")
+                and from_tokens
+                and inherited_user is not None
+                and _is_root_user_spec(inherited_user)
             ):
                 detections.append(
                     IaCDetection(
@@ -1152,7 +1326,10 @@ def _scan_dockerfile(
                         file=file_path,
                         line=first_ln,
                         resource=f"FROM {from_tokens[0]}",
-                        detail="Final Dockerfile runtime stage omits a non-root `USER` instruction and defaults to root",
+                        detail=(
+                            f"Final Dockerfile runtime stage inherits `USER {inherited_user.strip()}` "
+                            f"from stage `{from_tokens[0]}` without dropping privileges"
+                        ),
                         related_lines=first_span,
                     )
                 )
@@ -1175,18 +1352,92 @@ def _scan_dockerfile(
     return detections
 
 
+_DOCKER_VAR_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _tokenize_docker_declarations(rest: str) -> list[tuple[str, str | None]]:
+    """Split ``ARG`` / ``ENV`` declarations into ``(raw_token, key_before_unquoted_eq)`` pairs."""
+    tokens: list[tuple[str, str | None]] = []
+    cur: list[str] = []
+    key_before_eq: str | None = None
+    saw_unquoted_eq = False
+    in_single = False
+    in_double = False
+    escaped = False
+
+    def _emit() -> None:
+        nonlocal cur, key_before_eq, saw_unquoted_eq
+        if cur or saw_unquoted_eq:
+            tokens.append(("".join(cur), key_before_eq))
+        cur = []
+        key_before_eq = None
+        saw_unquoted_eq = False
+
+    for ch in rest:
+        if escaped:
+            cur.append(ch)
+            escaped = False
+            continue
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                cur.append(ch)
+            continue
+        if in_double:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+            else:
+                cur.append(ch)
+            continue
+
+        if ch == "\\":
+            escaped = True
+        elif ch == "'":
+            in_single = True
+        elif ch == '"':
+            in_double = True
+        elif ch.isspace():
+            _emit()
+        elif ch == "=" and not saw_unquoted_eq:
+            key_before_eq = "".join(cur)
+            saw_unquoted_eq = True
+            cur.append(ch)
+        else:
+            cur.append(ch)
+
+    _emit()
+    return tokens
+
+
 def _extract_docker_arg_env_names(keyword: str, rest: str) -> list[str]:
     cleaned = rest.strip()
     if not cleaned:
         return []
-    if keyword == "ARG":
-        name = cleaned.split("=", 1)[0].strip()
-        return [name] if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name) else []
-    if "=" not in cleaned:
-        # Legacy `ENV KEY VALUE` form
-        first = cleaned.split(None, 1)[0].strip()
-        return [first] if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", first) else []
-    return [m.group(1) for m in re.finditer(r"(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)=", cleaned)]
+    tokens = _tokenize_docker_declarations(cleaned)
+    if not tokens:
+        return []
+
+    if keyword == "ENV":
+        first_raw, first_eq_key = tokens[0]
+        if first_eq_key is None:
+            # Legacy single-variable `ENV <key> <value>` form (value may itself contain `=`)
+            return [first_raw] if _DOCKER_VAR_IDENT_RE.match(first_raw) else []
+        return [
+            eq_key
+            for _, eq_key in tokens
+            if eq_key is not None and _DOCKER_VAR_IDENT_RE.match(eq_key)
+        ]
+
+    # `ARG` supports `ARG VAR1` and BuildKit `ARG VAR1=default VAR2="a=b"`
+    names: list[str] = []
+    for raw_tok, eq_key in tokens:
+        candidate = eq_key if eq_key is not None else raw_tok
+        if _DOCKER_VAR_IDENT_RE.match(candidate):
+            names.append(candidate)
+    return names
 
 
 # ---------------------------------------------------------------------------
@@ -1241,40 +1492,32 @@ def _scan_kubernetes_yaml(
     content: str,
     lines: Sequence[str],
 ) -> tuple[list[IaCDetection], bool]:
+    del lines
     detections: list[IaCDetection] = []
     parsed_any = False
     had_error = False
     for doc_start_ln, doc_text in _split_yaml_documents_with_start_lines(content):
         try:
-            loaded = yaml.safe_load(doc_text)
+            doc_node = _compose_yaml_node(doc_text, line_offset=doc_start_ln - 1)
         except yaml.YAMLError as exc:
             logger.warning("Skipping malformed Kubernetes YAML document in %s: %s", file_path, exc)
             had_error = True
             continue
-        if not isinstance(loaded, dict):
+        if doc_node is None or not isinstance(doc_node.value, dict):
             continue
         parsed_any = True
-        doc_end_ln = doc_start_ln + len(doc_text.splitlines()) - 1
-        detections.extend(
-            _scan_k8s_object(
-                file_path=file_path,
-                obj=loaded,
-                lines=lines,
-                doc_start_ln=doc_start_ln,
-                doc_end_ln=doc_end_ln,
-            )
-        )
+        detections.extend(_scan_k8s_object_node(file_path=file_path, obj_node=doc_node))
     return detections, (parsed_any and not had_error)
 
 
-def _scan_k8s_object(
+def _scan_k8s_object_node(
     *,
     file_path: str,
-    obj: Mapping[str, Any],
-    lines: Sequence[str],
-    doc_start_ln: int,
-    doc_end_ln: int,
+    obj_node: _YamlNode,
 ) -> list[IaCDetection]:
+    obj = obj_node.value
+    if not isinstance(obj, dict):
+        return []
     api_version = obj.get("apiVersion")
     kind = obj.get("kind")
     if not isinstance(api_version, str) or not isinstance(kind, str):
@@ -1283,21 +1526,13 @@ def _scan_k8s_object(
         return []
 
     if kind == "List":
-        items = obj.get("items")
-        if not isinstance(items, list):
+        items_node = obj_node.val_node("items")
+        if items_node is None or not isinstance(items_node.value, list):
             return []
         out: list[IaCDetection] = []
-        for sub in items:
-            if isinstance(sub, dict):
-                out.extend(
-                    _scan_k8s_object(
-                        file_path=file_path,
-                        obj=sub,
-                        lines=lines,
-                        doc_start_ln=doc_start_ln,
-                        doc_end_ln=doc_end_ln,
-                    )
-                )
+        for sub_node in items_node.items:
+            if isinstance(sub_node.value, dict):
+                out.extend(_scan_k8s_object_node(file_path=file_path, obj_node=sub_node))
         return out
 
     metadata = obj.get("metadata")
@@ -1306,19 +1541,15 @@ def _scan_k8s_object(
     )
     resource_id = f"{kind}/{workload_name}"
 
-    pod_spec = _extract_k8s_pod_spec(kind, obj)
-    if not isinstance(pod_spec, dict):
+    pod_spec_node = _extract_k8s_pod_spec_node(kind, obj_node)
+    if pod_spec_node is None or not isinstance(pod_spec_node.value, dict):
         return []
 
     detections: list[IaCDetection] = []
     for host_flag in ("hostNetwork", "hostPID", "hostIPC"):
-        if pod_spec.get(host_flag) is True:
-            ln = _find_line_matching(
-                lines,
-                re.compile(rf"^\s*{host_flag}\s*:\s*true\b", re.IGNORECASE),
-                start_line=doc_start_ln,
-                end_line=doc_end_ln,
-            )
+        flag_entry = pod_spec_node.entry(host_flag)
+        if flag_entry is not None and flag_entry[1].value is True:
+            ln = flag_entry[0].start_line
             detections.append(
                 IaCDetection(
                     rule=RULE_K8S_PRIVILEGED_OR_HOST_NS,
@@ -1331,32 +1562,31 @@ def _scan_k8s_object(
                 )
             )
 
-    volumes = pod_spec.get("volumes")
-    if isinstance(volumes, list):
-        for vol in volumes:
-            if not isinstance(vol, dict):
+    volumes_node = pod_spec_node.val_node("volumes")
+    if volumes_node is not None and isinstance(volumes_node.value, list):
+        for vol_node in volumes_node.items:
+            if not isinstance(vol_node.value, dict):
                 continue
-            host_path_cfg = vol.get("hostPath")
-            if not isinstance(host_path_cfg, dict):
+            hp_entry = vol_node.entry("hostPath")
+            if hp_entry is None or not isinstance(hp_entry[1].value, dict):
                 continue
-            mount_path = str(host_path_cfg.get("path", "") or "").strip()
+            hp_key_node, hp_val_node = hp_entry
+            path_entry = hp_val_node.entry("path")
+            mount_path = (
+                str(path_entry[1].value or "").strip()
+                if path_entry is not None and path_entry[1].value is not None
+                else ""
+            )
+            if not mount_path:
+                continue
             normalized_mount = mount_path.rstrip("/") or "/"
             if any(
-                normalized_mount == sens or normalized_mount.startswith(sens.rstrip("/") + "/")
+                normalized_mount == sens
+                or (sens != "/" and normalized_mount.startswith(sens.rstrip("/") + "/"))
                 for sens in _SENSITIVE_K8S_HOSTPATHS
             ):
-                ln = _find_line_matching(
-                    lines,
-                    re.compile(rf"path\s*:\s*['\"]?{re.escape(mount_path)}['\"]?"),
-                    start_line=doc_start_ln,
-                    end_line=doc_end_ln,
-                )
-                hp_ln = _find_line_matching(
-                    lines,
-                    re.compile(r"\bhostPath\s*:"),
-                    start_line=doc_start_ln,
-                    end_line=ln,
-                )
+                ln = path_entry[0].start_line if path_entry is not None else hp_key_node.start_line
+                hp_ln = hp_key_node.start_line
                 detections.append(
                     IaCDetection(
                         rule=RULE_K8S_PRIVILEGED_OR_HOST_NS,
@@ -1369,32 +1599,36 @@ def _scan_k8s_object(
                     )
                 )
 
-    pod_sec_ctx = pod_spec.get("securityContext")
-    pod_run_as_user = pod_sec_ctx.get("runAsUser") if isinstance(pod_sec_ctx, dict) else None
+    pod_sec_ctx_node = pod_spec_node.val_node("securityContext")
+    pod_run_as_entry = (
+        pod_sec_ctx_node.entry("runAsUser")
+        if pod_sec_ctx_node is not None and isinstance(pod_sec_ctx_node.value, dict)
+        else None
+    )
 
-    all_containers: list[tuple[str, Mapping[str, Any]]] = []
+    all_containers: list[tuple[str, _YamlNode]] = []
     for field_name in ("containers", "initContainers", "ephemeralContainers"):
-        c_list = pod_spec.get(field_name)
-        if isinstance(c_list, list):
-            for c_item in c_list:
-                if isinstance(c_item, dict):
-                    c_name = str(c_item.get("name", "") or field_name)
-                    all_containers.append((c_name, c_item))
+        c_list_node = pod_spec_node.val_node(field_name)
+        if c_list_node is not None and isinstance(c_list_node.value, list):
+            for c_node in c_list_node.items:
+                if isinstance(c_node.value, dict):
+                    c_name = str(c_node.value.get("name", "") or field_name)
+                    all_containers.append((c_name, c_node))
 
-    if pod_run_as_user == 0 and (
-        not all_containers
-        or any(
-            not isinstance(c.get("securityContext"), dict)
-            or c["securityContext"].get("runAsUser", 0) == 0
-            for _, c in all_containers
+    if (
+        pod_run_as_entry is not None
+        and pod_run_as_entry[1].value == 0
+        and not isinstance(pod_run_as_entry[1].value, bool)
+        and (
+            not all_containers
+            or any(
+                not isinstance(cn.value.get("securityContext"), dict)
+                or cn.value["securityContext"].get("runAsUser", 0) == 0
+                for _, cn in all_containers
+            )
         )
     ):
-        ln = _find_line_matching(
-            lines,
-            re.compile(r"^\s*runAsUser\s*:\s*0\b"),
-            start_line=doc_start_ln,
-            end_line=doc_end_ln,
-        )
+        ln = pod_run_as_entry[0].start_line
         detections.append(
             IaCDetection(
                 rule=RULE_K8S_INSECURE_SECURITY_CONTEXT,
@@ -1407,27 +1641,17 @@ def _scan_k8s_object(
             )
         )
 
-    search_cursor = doc_start_ln
-    for c_name, container in all_containers:
+    for c_name, c_node in all_containers:
         c_res = f"{resource_id}:{c_name}"
-        name_ln = _find_line_matching(
-            lines,
-            re.compile(rf"\bname\s*:\s*['\"]?{re.escape(c_name)}['\"]?"),
-            start_line=search_cursor,
-            end_line=doc_end_ln,
-        )
-        search_cursor = max(search_cursor, name_ln)
-        sec_ctx = container.get("securityContext")
-        if not isinstance(sec_ctx, dict):
+        name_entry = c_node.entry("name")
+        anchor_ln = name_entry[0].start_line if name_entry is not None else c_node.start_line
+        sec_ctx_node = c_node.val_node("securityContext")
+        if sec_ctx_node is None or not isinstance(sec_ctx_node.value, dict):
             continue
 
-        if sec_ctx.get("privileged") is True:
-            ln = _find_line_matching(
-                lines,
-                re.compile(r"^\s*privileged\s*:\s*true\b", re.IGNORECASE),
-                start_line=name_ln,
-                end_line=doc_end_ln,
-            )
+        priv_entry = sec_ctx_node.entry("privileged")
+        if priv_entry is not None and priv_entry[1].value is True:
+            ln = priv_entry[0].start_line
             detections.append(
                 IaCDetection(
                     rule=RULE_K8S_PRIVILEGED_OR_HOST_NS,
@@ -1436,17 +1660,13 @@ def _scan_k8s_object(
                     line=ln,
                     resource=c_res,
                     detail=f"Container `{c_name}` runs with `privileged: true`",
-                    related_lines=(name_ln, ln),
+                    related_lines=(anchor_ln, ln),
                 )
             )
 
-        if sec_ctx.get("allowPrivilegeEscalation") is True:
-            ln = _find_line_matching(
-                lines,
-                re.compile(r"^\s*allowPrivilegeEscalation\s*:\s*true\b", re.IGNORECASE),
-                start_line=name_ln,
-                end_line=doc_end_ln,
-            )
+        ape_entry = sec_ctx_node.entry("allowPrivilegeEscalation")
+        if ape_entry is not None and ape_entry[1].value is True:
+            ln = ape_entry[0].start_line
             detections.append(
                 IaCDetection(
                     rule=RULE_K8S_INSECURE_SECURITY_CONTEXT,
@@ -1455,17 +1675,17 @@ def _scan_k8s_object(
                     line=ln,
                     resource=c_res,
                     detail=f"Container `{c_name}` permits privilege escalation (`allowPrivilegeEscalation: true`)",
-                    related_lines=(name_ln, ln),
+                    related_lines=(anchor_ln, ln),
                 )
             )
 
-        if sec_ctx.get("runAsUser") == 0:
-            ln = _find_line_matching(
-                lines,
-                re.compile(r"^\s*runAsUser\s*:\s*0\b"),
-                start_line=name_ln,
-                end_line=doc_end_ln,
-            )
+        rau_entry = sec_ctx_node.entry("runAsUser")
+        if (
+            rau_entry is not None
+            and rau_entry[1].value == 0
+            and not isinstance(rau_entry[1].value, bool)
+        ):
+            ln = rau_entry[0].start_line
             detections.append(
                 IaCDetection(
                     rule=RULE_K8S_INSECURE_SECURITY_CONTEXT,
@@ -1474,17 +1694,13 @@ def _scan_k8s_object(
                     line=ln,
                     resource=c_res,
                     detail=f"Container `{c_name}` explicitly runs as root (`runAsUser: 0`)",
-                    related_lines=(name_ln, ln),
+                    related_lines=(anchor_ln, ln),
                 )
             )
 
-        if sec_ctx.get("runAsNonRoot") is False:
-            ln = _find_line_matching(
-                lines,
-                re.compile(r"^\s*runAsNonRoot\s*:\s*false\b", re.IGNORECASE),
-                start_line=name_ln,
-                end_line=doc_end_ln,
-            )
+        ranr_entry = sec_ctx_node.entry("runAsNonRoot")
+        if ranr_entry is not None and ranr_entry[1].value is False:
+            ln = ranr_entry[0].start_line
             detections.append(
                 IaCDetection(
                     rule=RULE_K8S_INSECURE_SECURITY_CONTEXT,
@@ -1493,23 +1709,19 @@ def _scan_k8s_object(
                     line=ln,
                     resource=c_res,
                     detail=f"Container `{c_name}` disables non-root enforcement (`runAsNonRoot: false`)",
-                    related_lines=(name_ln, ln),
+                    related_lines=(anchor_ln, ln),
                 )
             )
 
-        caps = sec_ctx.get("capabilities")
-        added_caps = caps.get("add") if isinstance(caps, dict) else None
-        if isinstance(added_caps, list):
-            for cap_raw in added_caps:
+        caps_node = sec_ctx_node.val_node("capabilities")
+        added_node = caps_node.val_node("add") if caps_node is not None else None
+        if added_node is not None and isinstance(added_node.value, list):
+            for cap_item_node in added_node.items:
+                cap_raw = cap_item_node.value
                 cap_str = str(cap_raw).strip().upper()
                 normalized_cap = cap_str[4:] if cap_str.startswith("CAP_") else cap_str
                 if normalized_cap in _DANGEROUS_LINUX_CAPABILITIES:
-                    ln = _find_line_matching(
-                        lines,
-                        re.compile(rf"\b{re.escape(str(cap_raw).strip())}\b"),
-                        start_line=name_ln,
-                        end_line=doc_end_ln,
-                    )
+                    ln = cap_item_node.start_line
                     detections.append(
                         IaCDetection(
                             rule=RULE_K8S_INSECURE_SECURITY_CONTEXT,
@@ -1518,28 +1730,28 @@ def _scan_k8s_object(
                             line=ln,
                             resource=c_res,
                             detail=f"Container `{c_name}` adds high-risk Linux capability `{cap_raw}`",
-                            related_lines=(name_ln, ln),
+                            related_lines=(anchor_ln, ln),
                         )
                     )
 
     return detections
 
 
-def _extract_k8s_pod_spec(kind: str, obj: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    spec = obj.get("spec")
-    if not isinstance(spec, dict):
+def _extract_k8s_pod_spec_node(kind: str, obj_node: _YamlNode) -> _YamlNode | None:
+    spec_node = obj_node.val_node("spec")
+    if spec_node is None or not isinstance(spec_node.value, dict):
         return None
     if kind == "Pod":
-        return spec
+        return spec_node
     if kind == "CronJob":
-        job_tmpl = spec.get("jobTemplate")
-        job_spec = job_tmpl.get("spec") if isinstance(job_tmpl, dict) else None
-        pod_tmpl = job_spec.get("template") if isinstance(job_spec, dict) else None
-        inner = pod_tmpl.get("spec") if isinstance(pod_tmpl, dict) else None
-        return inner if isinstance(inner, dict) else None
-    tmpl = spec.get("template")
-    inner = tmpl.get("spec") if isinstance(tmpl, dict) else None
-    return inner if isinstance(inner, dict) else None
+        job_tmpl = spec_node.val_node("jobTemplate")
+        job_spec = job_tmpl.val_node("spec") if job_tmpl is not None else None
+        pod_tmpl = job_spec.val_node("template") if job_spec is not None else None
+        inner = pod_tmpl.val_node("spec") if pod_tmpl is not None else None
+        return inner if (inner is not None and isinstance(inner.value, dict)) else None
+    tmpl = spec_node.val_node("template")
+    inner = tmpl.val_node("spec") if tmpl is not None else None
+    return inner if (inner is not None and isinstance(inner.value, dict)) else None
 
 
 # ---------------------------------------------------------------------------
@@ -1659,7 +1871,7 @@ def _parse_hcl_blocks(cleaned_lines: Sequence[str]) -> list[_HCLBlock]:
                 in_str = True
             elif ch == "[":
                 before_bracket = line[seg_start:cursor].strip()
-                if re.search(r"\bingress\s*=\s*$", before_bracket):
+                if in_ingress_list_depth > 0 or re.search(r"\bingress\s*=\s*$", before_bracket):
                     in_ingress_list_depth += 1
             elif ch == "]" and in_ingress_list_depth > 0:
                 in_ingress_list_depth -= 1
@@ -1934,30 +2146,155 @@ def _evaluate_hcl_firewall_rule(
     )
 
 
+@dataclass
+class _JsonNode:
+    """Line-preserving JSON AST node."""
+
+    value: Any
+    start_line: int
+    end_line: int
+    entries: dict[str, tuple[_JsonNode, _JsonNode]]
+    items: list[_JsonNode]
+
+    def entry(self, key: str) -> tuple[_JsonNode, _JsonNode] | None:
+        return self.entries.get(key)
+
+    def val_node(self, key: str) -> _JsonNode | None:
+        pair = self.entries.get(key)
+        return pair[1] if pair is not None else None
+
+
+_JSON_NUMBER_RE = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?")
+
+
+def _parse_json_with_lines(content: str, *, max_depth: int = 64) -> _JsonNode | None:
+    """Parse JSON ``content`` into a line-annotated :class:`_JsonNode` tree."""
+    # Validate syntax strictly via stdlib json.loads first
+    json.loads(content)
+    decoder = json.JSONDecoder()
+    length = len(content)
+    pos = 0
+    line = 1
+
+    def _advance_to(target: int) -> None:
+        nonlocal pos, line
+        if target > pos:
+            line += content.count("\n", pos, target)
+            pos = target
+
+    def _skip_ws() -> None:
+        nonlocal pos, line
+        while pos < length and content[pos] in " \t\r\n":
+            if content[pos] == "\n":
+                line += 1
+            pos += 1
+
+    def _parse_value(depth: int) -> _JsonNode:
+        if depth > max_depth:
+            raise ValueError("JSON nesting depth exceeds safety limit")
+        _skip_ws()
+        start_ln = line
+        ch = content[pos]
+
+        if ch == "{":
+            _advance_to(pos + 1)
+            _skip_ws()
+            val_dict: dict[str, Any] = {}
+            entries: dict[str, tuple[_JsonNode, _JsonNode]] = {}
+            if pos < length and content[pos] == "}":
+                end_ln = line
+                _advance_to(pos + 1)
+                return _JsonNode(val_dict, start_ln, end_ln, entries, [])
+            while True:
+                k_node = _parse_value(depth + 1)
+                _skip_ws()
+                _advance_to(pos + 1)  # ':'
+                v_node = _parse_value(depth + 1)
+                key_str = str(k_node.value)
+                val_dict[key_str] = v_node.value
+                entries[key_str] = (k_node, v_node)
+                _skip_ws()
+                if content[pos] == "}":
+                    end_ln = line
+                    _advance_to(pos + 1)
+                    break
+                _advance_to(pos + 1)  # ','
+            return _JsonNode(val_dict, start_ln, end_ln, entries, [])
+
+        if ch == "[":
+            _advance_to(pos + 1)
+            _skip_ws()
+            items: list[_JsonNode] = []
+            if pos < length and content[pos] == "]":
+                end_ln = line
+                _advance_to(pos + 1)
+                return _JsonNode([], start_ln, end_ln, {}, items)
+            while True:
+                items.append(_parse_value(depth + 1))
+                _skip_ws()
+                if content[pos] == "]":
+                    end_ln = line
+                    _advance_to(pos + 1)
+                    break
+                _advance_to(pos + 1)  # ','
+            return _JsonNode([it.value for it in items], start_ln, end_ln, {}, items)
+
+        if ch == '"':
+            str_val, end_pos = decoder.raw_decode(content, pos)
+            _advance_to(end_pos)
+            return _JsonNode(str_val, start_ln, line, {}, [])
+
+        if content.startswith("true", pos):
+            _advance_to(pos + 4)
+            return _JsonNode(True, start_ln, line, {}, [])
+        if content.startswith("false", pos):
+            _advance_to(pos + 5)
+            return _JsonNode(False, start_ln, line, {}, [])
+        if content.startswith("null", pos):
+            _advance_to(pos + 4)
+            return _JsonNode(None, start_ln, line, {}, [])
+
+        num_m = _JSON_NUMBER_RE.match(content, pos)
+        if num_m is None:
+            raise ValueError(f"Unexpected JSON token at offset {pos}")
+        raw_num = num_m.group(0)
+        num_val: int | float = (
+            float(raw_num) if ("." in raw_num or "e" in raw_num.lower()) else int(raw_num)
+        )
+        _advance_to(num_m.end())
+        return _JsonNode(num_val, start_ln, line, {}, [])
+
+    return _parse_value(0)
+
+
 def _scan_terraform_json(
     file_path: str,
     content: str,
     lines: Sequence[str],
 ) -> tuple[list[IaCDetection], bool]:
+    del lines
     try:
-        data = json.loads(content)
+        root_node = _parse_json_with_lines(content)
     except ValueError as exc:
         logger.warning("Skipping malformed Terraform JSON %s: %s", file_path, exc)
         return [], False
-    if not isinstance(data, dict):
+    if root_node is None or not isinstance(root_node.value, dict):
         return [], False
 
     detections: list[IaCDetection] = []
-    providers = data.get("provider")
-    if isinstance(providers, dict):
-        for prov_name, prov_cfgs in providers.items():
-            cfg_list = prov_cfgs if isinstance(prov_cfgs, list) else [prov_cfgs]
-            for p_cfg in cfg_list:
-                if not isinstance(p_cfg, dict):
+    providers_node = root_node.val_node("provider")
+    if providers_node is not None and isinstance(providers_node.value, dict):
+        for prov_name, (prov_key_node, prov_cfgs_node) in providers_node.entries.items():
+            cfg_nodes = (
+                prov_cfgs_node.items if isinstance(prov_cfgs_node.value, list) else [prov_cfgs_node]
+            )
+            for p_node in cfg_nodes:
+                if not isinstance(p_node.value, dict):
                     continue
                 for tls_attr in ("insecure_skip_verify", "skip_ssl_validation", "skip_tls_verify"):
-                    if p_cfg.get(tls_attr) is True:
-                        ln = _find_line_matching(lines, re.compile(rf'"{tls_attr}"\s*:\s*true\b'))
+                    tls_entry = p_node.entry(tls_attr)
+                    if tls_entry is not None and tls_entry[1].value is True:
+                        ln = tls_entry[0].start_line
                         detections.append(
                             IaCDetection(
                                 rule=RULE_TERRAFORM_DISABLED_ENCRYPTION,
@@ -1966,26 +2303,27 @@ def _scan_terraform_json(
                                 line=ln,
                                 resource=f"provider.{prov_name}",
                                 detail=f"Terraform JSON provider skips TLS verification (`{tls_attr}: true`)",
-                                related_lines=(ln,),
+                                related_lines=(prov_key_node.start_line, ln),
                             )
                         )
 
-    resources = data.get("resource")
-    if not isinstance(resources, dict):
+    resources_node = root_node.val_node("resource")
+    if resources_node is None or not isinstance(resources_node.value, dict):
         return detections, True
 
-    for res_type, instances in resources.items():
-        if not isinstance(instances, dict):
+    for res_type, (_, instances_node) in resources_node.entries.items():
+        if not isinstance(instances_node.value, dict):
             continue
-        for res_name, cfg in instances.items():
-            if not isinstance(cfg, dict):
+        for res_name, (inst_key_node, cfg_node) in instances_node.entries.items():
+            if not isinstance(cfg_node.value, dict):
                 continue
+            cfg = cfg_node.value
             res_id = f"{res_type}.{res_name}"
-            res_ln = _find_line_matching(lines, re.compile(rf'"{re.escape(str(res_name))}"\s*:'))
-            if cfg.get("publicly_accessible") is True:
-                ln = _find_line_matching(
-                    lines, re.compile(r'"publicly_accessible"\s*:\s*true\b'), start_line=res_ln
-                )
+            res_ln = inst_key_node.start_line
+
+            pub_entry = cfg_node.entry("publicly_accessible")
+            if pub_entry is not None and pub_entry[1].value is True:
+                ln = pub_entry[0].start_line
                 detections.append(
                     IaCDetection(
                         rule=RULE_TERRAFORM_PUBLIC_EXPOSURE,
@@ -1997,11 +2335,15 @@ def _scan_terraform_json(
                         related_lines=(res_ln, ln),
                     )
                 )
-            acl_val = cfg.get("acl")
-            if isinstance(acl_val, str) and acl_val in {"public-read", "public-read-write"}:
-                ln = _find_line_matching(
-                    lines, re.compile(rf'"acl"\s*:\s*"{re.escape(acl_val)}"'), start_line=res_ln
-                )
+
+            acl_entry = cfg_node.entry("acl")
+            if (
+                acl_entry is not None
+                and isinstance(acl_entry[1].value, str)
+                and acl_entry[1].value in {"public-read", "public-read-write"}
+            ):
+                ln = acl_entry[0].start_line
+                acl_val = acl_entry[1].value
                 detections.append(
                     IaCDetection(
                         rule=RULE_TERRAFORM_PUBLIC_EXPOSURE,
@@ -2013,16 +2355,16 @@ def _scan_terraform_json(
                         related_lines=(res_ln, ln),
                     )
                 )
+
             for s3_attr in (
                 "block_public_acls",
                 "block_public_policy",
                 "ignore_public_acls",
                 "restrict_public_buckets",
             ):
-                if cfg.get(s3_attr) is False:
-                    ln = _find_line_matching(
-                        lines, re.compile(rf'"{s3_attr}"\s*:\s*false\b'), start_line=res_ln
-                    )
+                s3_entry = cfg_node.entry(s3_attr)
+                if s3_entry is not None and s3_entry[1].value is False:
+                    ln = s3_entry[0].start_line
                     detections.append(
                         IaCDetection(
                             rule=RULE_TERRAFORM_PUBLIC_EXPOSURE,
@@ -2034,6 +2376,7 @@ def _scan_terraform_json(
                             related_lines=(res_ln, ln),
                         )
                     )
+
             for enc_field in (
                 "encrypted",
                 "storage_encrypted",
@@ -2042,10 +2385,9 @@ def _scan_terraform_json(
                 "enable_https_traffic_only",
                 "kms_encryption_enabled",
             ):
-                if cfg.get(enc_field) is False:
-                    ln = _find_line_matching(
-                        lines, re.compile(rf'"{enc_field}"\s*:\s*false\b'), start_line=res_ln
-                    )
+                enc_entry = cfg_node.entry(enc_field)
+                if enc_entry is not None and enc_entry[1].value is False:
+                    ln = enc_entry[0].start_line
                     detections.append(
                         IaCDetection(
                             rule=RULE_TERRAFORM_DISABLED_ENCRYPTION,
@@ -2057,11 +2399,11 @@ def _scan_terraform_json(
                             related_lines=(res_ln, ln),
                         )
                     )
+
             for tls_attr in ("insecure_skip_verify", "skip_ssl_validation", "skip_tls_verify"):
-                if cfg.get(tls_attr) is True:
-                    ln = _find_line_matching(
-                        lines, re.compile(rf'"{tls_attr}"\s*:\s*true\b'), start_line=res_ln
-                    )
+                tls_entry = cfg_node.entry(tls_attr)
+                if tls_entry is not None and tls_entry[1].value is True:
+                    ln = tls_entry[0].start_line
                     detections.append(
                         IaCDetection(
                             rule=RULE_TERRAFORM_DISABLED_ENCRYPTION,
@@ -2075,12 +2417,12 @@ def _scan_terraform_json(
                     )
 
             # Inspect inline `ingress` list/dict or standalone ingress security group rule resources
-            ingress_rules: list[Mapping[str, Any]] = []
-            raw_ing = cfg.get("ingress")
-            if isinstance(raw_ing, dict):
-                ingress_rules.append(raw_ing)
-            elif isinstance(raw_ing, list):
-                ingress_rules.extend(it for it in raw_ing if isinstance(it, dict))
+            ingress_nodes: list[_JsonNode] = []
+            raw_ing_node = cfg_node.val_node("ingress")
+            if raw_ing_node is not None and isinstance(raw_ing_node.value, dict):
+                ingress_nodes.append(raw_ing_node)
+            elif raw_ing_node is not None and isinstance(raw_ing_node.value, list):
+                ingress_nodes.extend(it for it in raw_ing_node.items if isinstance(it.value, dict))
             elif (
                 res_type
                 in {
@@ -2089,20 +2431,26 @@ def _scan_terraform_json(
                 }
                 and str(cfg.get("type", "ingress")).lower() != "egress"
             ):
-                ingress_rules.append(cfg)
+                ingress_nodes.append(cfg_node)
 
-            for ing in ingress_rules:
-                cidrs: list[str] = []
-                for c_key in ("cidr_blocks", "ipv6_cidr_blocks"):
-                    c_val = ing.get(c_key)
-                    if isinstance(c_val, list):
-                        cidrs.extend(str(x) for x in c_val)
-                for single_key in ("cidr_ipv4", "cidr_ipv6"):
-                    s_val = ing.get(single_key)
-                    if isinstance(s_val, str):
-                        cidrs.append(s_val)
-                if not ({"0.0.0.0/0", "::/0"} & set(cidrs)):
+            for ing_node in ingress_nodes:
+                ing = ing_node.value
+                if not isinstance(ing, dict):
                     continue
+                world_cidr_ln: int | None = None
+                for c_key in ("cidr_blocks", "ipv6_cidr_blocks"):
+                    c_node = ing_node.val_node(c_key)
+                    if c_node is not None and isinstance(c_node.value, list):
+                        for elem_node in c_node.items:
+                            if str(elem_node.value) in {"0.0.0.0/0", "::/0"}:
+                                world_cidr_ln = world_cidr_ln or elem_node.start_line
+                for single_key in ("cidr_ipv4", "cidr_ipv6"):
+                    s_entry = ing_node.entry(single_key)
+                    if s_entry is not None and str(s_entry[1].value) in {"0.0.0.0/0", "::/0"}:
+                        world_cidr_ln = world_cidr_ln or s_entry[0].start_line
+                if world_cidr_ln is None:
+                    continue
+
                 proto = str(ing.get("protocol", ing.get("ip_protocol", "tcp"))).lower()
                 from_p = ing.get("from_port")
                 to_p = ing.get("to_port")
@@ -2110,7 +2458,12 @@ def _scan_terraform_json(
                 exposed_ports: list[int] = []
                 if all_proto:
                     exposed_ports = [22, 3389, 5432]
-                elif isinstance(from_p, int) and isinstance(to_p, int):
+                elif (
+                    isinstance(from_p, int)
+                    and not isinstance(from_p, bool)
+                    and isinstance(to_p, int)
+                    and not isinstance(to_p, bool)
+                ):
                     if from_p == 0 and to_p == 0:
                         exposed_ports = [22, 3389]
                     else:
@@ -2118,26 +2471,24 @@ def _scan_terraform_json(
                             p for p in _SENSITIVE_ADMIN_DB_PORTS if from_p <= p <= to_p
                         )
                 if all_proto or exposed_ports:
-                    ln = _find_line_matching(
-                        lines, re.compile(r'"(?:0\.0\.0\.0/0|::/0)"'), start_line=res_ln
-                    )
                     ports_desc = (
                         "all protocols/ports (`-1`)"
                         if all_proto
                         else "sensitive port(s) " + ", ".join(str(p) for p in exposed_ports[:5])
                     )
+                    ing_span = tuple(range(ing_node.start_line, ing_node.end_line + 1))
                     detections.append(
                         IaCDetection(
                             rule=RULE_TERRAFORM_PUBLIC_EXPOSURE,
                             target_kind="terraform",
                             file=file_path,
-                            line=ln,
+                            line=world_cidr_ln,
                             resource=res_id,
                             detail=(
                                 f"Ingress rule opens {ports_desc} to unrestricted internet CIDR "
                                 "(`0.0.0.0/0` or `::/0`)"
                             ),
-                            related_lines=(res_ln, ln),
+                            related_lines=(res_ln, *ing_span),
                         )
                     )
     return detections, True

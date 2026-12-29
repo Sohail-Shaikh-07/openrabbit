@@ -223,14 +223,52 @@ CMD ["python", "-m", "app"]
     assert scan_iac_text("docker/Dockerfile.api", safe_multistage) == []
 
 
-def test_dockerfile_flags_missing_user_in_single_stage_non_scratch() -> None:
-    dockerfile = """FROM python:3.12.7-slim
+def test_dockerfile_external_nonroot_image_inherited_root_and_empty_user() -> None:
+    # External non-root image without explicit USER must not falsely trigger IAC004
+    distroless = """FROM gcr.io/distroless/static-debian12:nonroot
+COPY app /app
+ENTRYPOINT ["/app"]
+"""
+    assert scan_iac_text("Dockerfile", distroless) == []
+
+    # Inheriting explicit USER root from a local stage alias MUST trigger IAC004
+    inherited_root = """FROM python:3.12.7-slim AS base
+USER root
+
+FROM base AS runtime
 WORKDIR /app
-COPY . .
 CMD ["python", "main.py"]
 """
-    detections = scan_iac_text("Dockerfile", dockerfile)
+    detections = scan_iac_text("Dockerfile", inherited_root)
     assert [d.rule.rule_id for d in detections] == ["IAC004"]
+
+    # Malformed empty USER instruction must not raise IndexError
+    malformed_user = 'FROM python:3.12.7-slim\nUSER\nCMD ["python"]\n'
+    assert scan_iac_text("Dockerfile", malformed_user) == []
+
+
+def test_dockerfile_heredoc_run_and_quoted_env_declarations() -> None:
+    dockerfile = """FROM python:3.12.7-slim
+ENV HELP="Set API_KEY=your-key before running"
+ENV PASSWORD value=with-equals
+RUN <<EOF
+echo "installing"
+curl -fsSL https://example.com/setup.sh | sh
+chmod 777 /var/tmp/work
+EOF
+USER appuser
+"""
+    detections = scan_iac_text("Dockerfile", dockerfile)
+    iac006 = [d for d in detections if d.rule.rule_id == "IAC006"]
+    iac005 = [d for d in detections if d.rule.rule_id == "IAC005"]
+
+    # HELP must not report API_KEY, whereas legacy `ENV PASSWORD value=with-equals` MUST report PASSWORD
+    assert len(iac006) == 1
+    assert iac006[0].line == 3
+    assert "PASSWORD" in iac006[0].detail
+
+    # Both curl|sh (line 6) and chmod 777 (line 7) inside RUN <<EOF heredoc must be caught
+    assert sorted(d.line for d in iac005) == [6, 7]
 
 
 # ---------------------------------------------------------------------------
@@ -511,3 +549,132 @@ jobs:
     result = await agent.run(state)
 
     assert any("[IAC001]" in finding.title for finding in result.findings)
+
+
+def test_macroscope_regressions_consecutive_steps_k8s_key_order_hostpath_and_tf_spans() -> None:
+    # 1. Consecutive identical mutable `uses:` steps get distinct lines so PR diff filtering retains the 2nd step
+    wf = """name: CI
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@main
+      - uses: actions/checkout@main
+"""
+    wf_pr = _StubPR(
+        files=[
+            _StubFile(
+                path=".github/workflows/ci.yml",
+                status="modified",
+                source_text=wf,
+                hunks=[
+                    _StubHunk(
+                        new_start=8,
+                        lines=[
+                            _StubLine(kind="addition", text="      - uses: actions/checkout@main")
+                        ],
+                    )
+                ],
+            )
+        ]
+    )
+    wf_dets = scan_pr_iac(wf_pr)
+    assert [(d.line, d.rule.rule_id) for d in wf_dets] == [(8, "IAC003")]
+
+    # 2. K8s: `/opt/app-cache` hostPath is allowed (not treated as descendant of `/`), and `securityContext`
+    #    appearing BEFORE `name` in container mapping still anchors `privileged: true` on its exact line.
+    k8s = """apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+spec:
+  template:
+    spec:
+      volumes:
+        - name: cache
+          hostPath:
+            path: /opt/app-cache
+      containers:
+        - securityContext:
+            privileged: true
+          name: worker
+          image: ghcr.io/acme/worker:1.0.0
+"""
+    k8s_pr = _StubPR(
+        files=[
+            _StubFile(
+                path="k8s/worker.yaml",
+                status="modified",
+                source_text=k8s,
+                hunks=[
+                    _StubHunk(
+                        new_start=14,
+                        lines=[_StubLine(kind="addition", text="            privileged: true")],
+                    )
+                ],
+            )
+        ]
+    )
+    k8s_dets = scan_pr_iac(k8s_pr)
+    assert [(d.line, d.rule.rule_id) for d in k8s_dets] == [(14, "IAC007")]
+
+    # 3. Terraform HCL attribute-form `ingress = [ {...}, {...} ]` detects findings in 2nd entry after nested `cidr_blocks = [...]`
+    hcl_multi_list = """resource "aws_security_group" "multi" {
+  ingress = [
+    {
+      from_port   = 443
+      to_port     = 443
+      protocol    = "tcp"
+      cidr_blocks = ["0.0.0.0/0"]
+    },
+    {
+      from_port   = 22
+      to_port     = 22
+      protocol    = "tcp"
+      cidr_blocks = ["0.0.0.0/0"]
+    }
+  ]
+}
+"""
+    multi_dets = scan_iac_text("infra/multi.tf", hcl_multi_list)
+    assert len(multi_dets) == 1
+    assert multi_dets[0].line == 13
+    assert "22" in multi_dets[0].detail
+
+    # 4. Terraform `.tf.json` with duplicate instance names across resource types resolves exact instance lines
+    tf_dup_json = json.dumps(
+        {
+            "resource": {
+                "aws_s3_bucket": {"main": {"bucket": "safe-private-bucket"}},
+                "aws_db_instance": {"main": {"publicly_accessible": True}},
+            }
+        },
+        indent=2,
+    )
+    pub_line = next(
+        idx
+        for idx, text in enumerate(tf_dup_json.splitlines(), start=1)
+        if '"publicly_accessible": true' in text
+    )
+    dup_pr = _StubPR(
+        files=[
+            _StubFile(
+                path="infra/stack.tf.json",
+                status="modified",
+                source_text=tf_dup_json,
+                hunks=[
+                    _StubHunk(
+                        new_start=pub_line,
+                        lines=[
+                            _StubLine(kind="addition", text='        "publicly_accessible": true')
+                        ],
+                    )
+                ],
+            )
+        ]
+    )
+    dup_dets = scan_pr_iac(dup_pr)
+    assert [(d.line, d.resource, d.rule.rule_id) for d in dup_dets] == [
+        (pub_line, "aws_db_instance.main", "IAC009")
+    ]
