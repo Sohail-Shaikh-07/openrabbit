@@ -24,11 +24,14 @@ import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from agents.llm import LLMClient
 from agents.models import AgentResult, Finding, ReviewState, Severity
 from agents.prompting import format_changed_line_evidence, format_prompt_diff
+
+if TYPE_CHECKING:
+    from memory.reaction_learning import AdaptiveFeedbackStore
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +39,10 @@ MergeRisk = Literal["minimal", "low", "medium", "high", "critical"]
 
 _SPECULATIVE_CONFIDENCE_CEILING = 0.75
 _DETERMINISTIC_RULE_TAG_RE = re.compile(r"\[(?:SEC|SCA|IAC|HLTH)\d{3}\]")
+_NON_SUPPRESSIBLE_SECURITY_TAG_RE = re.compile(
+    r"\[(?:SEC\d{3}|SCA001|IAC001|IAC002|IAC007|IAC009)\]",
+    re.IGNORECASE,
+)
 
 _CATEGORY_AUTHORITY: dict[str, int] = {
     "security": 6,
@@ -186,13 +193,22 @@ class ConfidenceAssessment:
 class SelfReflectionCritic:
     """Hybrid deterministic + optional LLM critic for multi-agent findings."""
 
-    def __init__(self, *, llm_client: LLMClient | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        llm_client: LLMClient | None = None,
+        feedback_store: AdaptiveFeedbackStore | None = None,
+        repo: str | None = None,
+    ) -> None:
         self._llm_client = llm_client
+        self._feedback_store = feedback_store
+        self._repo = repo
 
     async def verify(self, state: ReviewState) -> CriticReport:
         """Verify ``agent_results`` in *state* and return a :class:`CriticReport`."""
         agent_results: list[AgentResult] = list(state.get("agent_results") or [])
         suppression_phrases = _extract_suppression_phrases(state.get("pr_history"))
+        resolved_repo = self._repo or _resolve_repo_from_state(state)
 
         stage1_candidates: list[tuple[str, Finding]] = []
         rejected: list[CriticRejectedFinding] = []
@@ -209,6 +225,21 @@ class SelfReflectionCritic:
                         )
                     )
                     continue
+                if self._feedback_store is not None and resolved_repo:
+                    calibrated, fb_drop = self._feedback_store.calibrate_finding(
+                        resolved_repo,
+                        finding,
+                    )
+                    if calibrated is None:
+                        rejected.append(
+                            CriticRejectedFinding(
+                                finding=finding,
+                                agent=agent_result.agent,
+                                reason=fb_drop or "suppressed_by_adaptive_feedback",
+                            )
+                        )
+                        continue
+                    finding = calibrated
                 stage1_candidates.append((agent_result.agent, finding))
 
         verified, corroborated_count, duplicates = _corroborate_and_deduplicate(stage1_candidates)
@@ -355,6 +386,24 @@ def compute_confidence_assessment(
 # ---------------------------------------------------------------------------
 
 
+def _is_non_suppressible_security_finding(finding: Finding) -> bool:
+    if _NON_SUPPRESSIBLE_SECURITY_TAG_RE.search(finding.title) is not None:
+        return True
+    return finding.category.strip().lower() == "security" and finding.severity is Severity.critical
+
+
+def _resolve_repo_from_state(state: ReviewState) -> str | None:
+    pr_history = state.get("pr_history")
+    repo_val = getattr(pr_history, "repo", None)
+    if isinstance(repo_val, str) and repo_val.strip():
+        return repo_val.strip()
+    pr_payload = state.get("pr_payload")
+    pr_repo = getattr(pr_payload, "repository", None) or getattr(pr_payload, "repo", None)
+    if isinstance(pr_repo, str) and pr_repo.strip():
+        return pr_repo.strip()
+    return None
+
+
 def _deterministic_drop_reason(
     finding: Finding,
     suppression_phrases: tuple[str, ...],
@@ -365,7 +414,9 @@ def _deterministic_drop_reason(
         return "empty_evidence"
 
     combined = f"{title} {reason} {finding.suggestion}".lower()
-    if any(phrase in combined for phrase in suppression_phrases):
+    if not _is_non_suppressible_security_finding(finding) and any(
+        phrase in combined for phrase in suppression_phrases
+    ):
         return "suppressed_by_learning"
 
     if finding.confidence < _SPECULATIVE_CONFIDENCE_CEILING and any(

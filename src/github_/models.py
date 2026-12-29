@@ -330,6 +330,18 @@ class IssueComment(_APIObject):
     updated_at: datetime
 
 
+ReactionContent = Literal["+1", "-1", "laugh", "confused", "heart", "hooray", "rocket", "eyes"]
+
+
+class CommentReaction(_APIObject):
+    """One GitHub emoji reaction on a PR review comment or issue comment (OP-202)."""
+
+    id: int
+    user: User | None = None
+    content: str
+    created_at: datetime | None = None
+
+
 class CheckRunAnnotation(_APIObject):
     """Inline file annotation attached to a GitHub Check Run output."""
 

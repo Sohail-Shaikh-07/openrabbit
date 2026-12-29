@@ -35,6 +35,7 @@ from github_.models import (
     CheckRunOutput,
     CheckRunStatus,
     CombinedCommitStatus,
+    CommentReaction,
     Issue,
     IssueComment,
     Label,
@@ -158,6 +159,7 @@ _LABELS = TypeAdapter(list[Label])
 _DIRECTORY_ENTRIES = TypeAdapter(list[RepositoryDirectoryEntry])
 _ISSUES = TypeAdapter(list[Issue])
 _CHECK_RUNS = TypeAdapter(list[CheckRun])
+_COMMENT_REACTIONS = TypeAdapter(list[CommentReaction])
 _CHECK_RUN_ANNOTATIONS = TypeAdapter(list[CheckRunAnnotation])
 
 
@@ -1156,6 +1158,38 @@ class GitHubClient:
             params={"per_page": per_page},
         )
         return _ISSUE_COMMENTS.validate_python(pages)
+
+    async def list_pull_review_comment_reactions(
+        self,
+        owner: str,
+        repo: str,
+        comment_id: int,
+        *,
+        per_page: int = 100,
+    ) -> list[CommentReaction]:
+        if comment_id < 1:
+            raise ValueError("comment_id must be a positive integer")
+        pages = await self._get_paginated(
+            f"/repos/{owner}/{repo}/pulls/comments/{comment_id}/reactions",
+            params={"per_page": per_page},
+        )
+        return _COMMENT_REACTIONS.validate_python(pages)
+
+    async def list_issue_comment_reactions(
+        self,
+        owner: str,
+        repo: str,
+        comment_id: int,
+        *,
+        per_page: int = 100,
+    ) -> list[CommentReaction]:
+        if comment_id < 1:
+            raise ValueError("comment_id must be a positive integer")
+        pages = await self._get_paginated(
+            f"/repos/{owner}/{repo}/issues/comments/{comment_id}/reactions",
+            params={"per_page": per_page},
+        )
+        return _COMMENT_REACTIONS.validate_python(pages)
 
     async def create_review(
         self,
