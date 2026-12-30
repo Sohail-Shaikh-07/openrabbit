@@ -9,6 +9,14 @@ from api.v1.events import (
     SubscriberLimitReachedError,
     build_events_router,
 )
+from api.v1.inbox_routes import (
+    ALL_TRIAGE_BUCKETS,
+    LazyInboxStoreHolder,
+    PullRequestInboxStore,
+    UpsertInboxPrRequest,
+    build_inbox_router,
+    classify_triage_bucket,
+)
 from api.v1.personal_settings_routes import (
     LazyPersonalSettingsHolder,
     PersonalPreferencesPatch,
@@ -28,8 +36,10 @@ from api.v1.workspace_routes import (
 )
 
 __all__ = [
+    "ALL_TRIAGE_BUCKETS",
     "BulkRepoSettingsPatch",
     "LazyGovernanceStoreHolder",
+    "LazyInboxStoreHolder",
     "LazyPersonalSettingsHolder",
     "LazyWorkspaceStoreHolder",
     "MultiRepoGovernanceStore",
@@ -38,11 +48,15 @@ __all__ = [
     "PlatformAuthRuntime",
     "PlatformEvent",
     "PlatformEventBus",
+    "PullRequestInboxStore",
     "SubscriberLimitReachedError",
+    "UpsertInboxPrRequest",
     "WorkspaceConnectionsStore",
     "build_auth_router",
     "build_events_router",
+    "build_inbox_router",
     "build_personal_settings_router",
     "build_repo_settings_router",
     "build_workspace_router",
+    "classify_triage_bucket",
 ]

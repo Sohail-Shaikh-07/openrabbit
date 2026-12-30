@@ -48,3 +48,7 @@
 | `CommandPalette` | `src/components/shell/CommandPalette.tsx` | `Ctrl/Cmd+K` keyboard navigation across views and actions |
 | `LoginGate` | `src/components/shell/LoginGate.tsx` | GitHub OAuth 2.0 + PKCE and Bootstrap Operator sign-in |
 | `AppShell` | `src/components/shell/AppShell.tsx` | Collapsible navigation rail, top bar, live SSE drawer, and route viewport |
+| `UnifiedPrInboxView` | `src/components/inbox/UnifiedPrInboxView.tsx` | Unified multi-repo PR Inbox with Graphite-style Stacked PR Trees, 5 triage buckets, and queue filters |
+| `MultiRepoSettingsView` | `src/components/settings/MultiRepoSettingsView.tsx` | Multi-repo selection rail, `Mixed` governance resolution, and Central Policy Repo inheritance |
+| `PersonalSettingsView` | `src/components/settings/PersonalSettingsView.tsx` | Author overrides, PR HTML summary markers, Personal Outbound MCP, Connected Apps, and Active Sessions |
+| `WorkspaceConnectionsView` | `src/components/settings/WorkspaceConnectionsView.tsx` | Workspace profile, GitHub App status, Model Providers, Shared MCP, Digests, API keys, and RBAC |
