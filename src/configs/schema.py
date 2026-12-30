@@ -878,3 +878,47 @@ class QualityGateSettings(BaseModel):
         if isinstance(value, str):
             return value.strip().upper()
         return value
+
+
+DigestCadence = Literal["daily", "weekly", "biweekly", "monthly"]
+
+
+class DigestSettings(BaseModel):
+    """Scheduled DORA, PR velocity, and Executive Status Slack/Discord digest settings (OP-205).
+
+    Webhook URLs carry embedded bearer secrets and are strictly resolved from
+    the configured environment variable names, never stored inline in YAML.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    cadence: DigestCadence = "weekly"
+    day_of_week: int = Field(default=0, ge=0, le=6)
+    hour_utc: int = Field(default=9, ge=0, le=23)
+    slack_webhook_url_env: str = "OPENRABBIT_SLACK_WEBHOOK_URL"
+    discord_webhook_url_env: str = "OPENRABBIT_DISCORD_WEBHOOK_URL"
+    include_dora: bool = True
+    include_pr_velocity: bool = True
+    include_executive_status: bool = True
+    allow_private_hosts: bool = False
+    timeout_seconds: float = Field(default=15.0, gt=0.0, le=120.0)
+
+    @field_validator("cadence", mode="before")
+    @classmethod
+    def _normalise_cadence(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    @field_validator("slack_webhook_url_env", "discord_webhook_url_env")
+    @classmethod
+    def _validate_webhook_env_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped or any(ch in stripped for ch in ("\r", "\n", "\x00")):
+            raise ValueError("digest webhook_url_env must be a non-empty environment variable name")
+        if stripped.startswith(("http://", "https://")):
+            raise ValueError(
+                "digest webhook_url_env must be an environment variable name, not a literal URL"
+            )
+        return stripped
