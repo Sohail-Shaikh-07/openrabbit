@@ -18,6 +18,7 @@ classifiers = [
 ]
 packages = [
     { include = "agents", from = "src" },
+    { include = "analytics", from = "src" },
     { include = "api", from = "src" },
     { include = "benchmarks", from = "src" },
     { include = "cli", from = "src" },
@@ -126,7 +127,7 @@ ignore = ["E501"]  # line length handled by black
 "src/cli/**" = ["B008"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["agents", "api", "benchmarks", "cli", "configs", "finetuning", "github_", "knowledge", "memory", "models", "quality", "rag", "ranking", "review_controls", "security_engine", "storage"]
+known-first-party = ["agents", "analytics", "api", "benchmarks", "cli", "configs", "finetuning", "github_", "knowledge", "memory", "models", "quality", "rag", "ranking", "review_controls", "security_engine", "storage"]
 
 [tool.black]
 line-length = 100
@@ -169,7 +170,7 @@ follow_imports = "skip"
 minversion = "8.0"
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "-ra -q --strict-markers --cov=api --cov=cli --cov=configs --cov=github_ --cov=knowledge --cov=memory --cov=quality --cov=rag --cov=security_engine --cov=finetuning --cov=benchmarks --cov-fail-under=70"
+addopts = "-ra -q --strict-markers --cov=analytics --cov=api --cov=cli --cov=configs --cov=github_ --cov=knowledge --cov=memory --cov=quality --cov=rag --cov=security_engine --cov=finetuning --cov=benchmarks --cov-fail-under=70"
 asyncio_mode = "auto"
 filterwarnings = [
     "ignore::DeprecationWarning:google.*",
