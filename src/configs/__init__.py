@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from configs.schema import (
+    ALL_API_KEY_SCOPES,
     DEFAULT_WEBHOOK_EVENTS,
     GITHUB_APP_WEBHOOK_EVENTS,
+    ApiKeyScope,
     ApprovabilityConclusion,
     ApprovabilityInvocation,
     ApprovabilityMinSeverity,
@@ -25,6 +27,8 @@ from configs.schema import (
     PersonalDetectionModeChoice,
     PersonalMinSeverityChoice,
     PersonalToggleChoice,
+    PlatformAuthSettings,
+    PlatformRole,
     PollingSettings,
     QualityGateGrade,
     QualityGateSettings,
@@ -49,11 +53,13 @@ from configs.settings import (
 )
 
 __all__ = [
+    "ALL_API_KEY_SCOPES",
     "CONFIG_FILENAME",
     "CONFIG_SUBDIR",
     "DEFAULT_WEBHOOK_EVENTS",
     "GITHUB_APP_WEBHOOK_EVENTS",
     "USER_CONFIG_DIR",
+    "ApiKeyScope",
     "ApprovabilityConclusion",
     "ApprovabilityInvocation",
     "ApprovabilityMinSeverity",
@@ -75,6 +81,8 @@ __all__ = [
     "PersonalDetectionModeChoice",
     "PersonalMinSeverityChoice",
     "PersonalToggleChoice",
+    "PlatformAuthSettings",
+    "PlatformRole",
     "PollingSettings",
     "QualityGateGrade",
     "QualityGateSettings",

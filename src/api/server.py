@@ -17,6 +17,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
+from api.auth import PlatformAuthStore
 from api.delivery_state import (
     DeliveryStateCapacityError,
     DeliveryStateConflict,
@@ -28,6 +29,7 @@ from api.dispatch import (
     WebhookEventDispatcher,
     WebhookPayloadError,
 )
+from api.v1.auth_routes import PlatformAuthRuntime, build_auth_router
 from configs import GITHUB_APP_WEBHOOK_EVENTS, Settings
 from github_ import (
     GitHubAppCredentialsStore,
@@ -83,6 +85,9 @@ def create_app(
     manifest_base_url: str | None = None,
     manifest_http_transport: httpx.AsyncBaseTransport | None = None,
     manifest_setup_token: str | None = None,
+    auth_store: PlatformAuthStore | None = None,
+    oauth_http_transport: httpx.AsyncBaseTransport | None = None,
+    auth_env: dict[str, str] | None = None,
 ) -> FastAPI:
     """Create an application bound to validated OpenRabbit settings."""
     app = FastAPI(
@@ -92,6 +97,15 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
+
+    auth_runtime = PlatformAuthRuntime(
+        settings,
+        store=auth_store,
+        oauth_http_transport=oauth_http_transport,
+        env=auth_env,
+    )
+    app.state.auth_runtime = auth_runtime
+    app.include_router(build_auth_router(auth_runtime))
 
     creds_store = app_credentials_store or GitHubAppCredentialsStore(
         settings.resolved_workspace_root() / ".openrabbit" / "github_app.json"

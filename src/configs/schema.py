@@ -922,3 +922,99 @@ class DigestSettings(BaseModel):
                 "digest webhook_url_env must be an environment variable name, not a literal URL"
             )
         return stripped
+
+
+PlatformRole = Literal["owner", "admin", "reviewer", "viewer"]
+ApiKeyScope = Literal[
+    "reviews:read",
+    "reviews:write",
+    "settings:read",
+    "settings:write",
+    "analytics:read",
+    "approvability:write",
+    "security:read",
+    "admin:manage",
+]
+
+ALL_API_KEY_SCOPES: tuple[ApiKeyScope, ...] = (
+    "reviews:read",
+    "reviews:write",
+    "settings:read",
+    "settings:write",
+    "analytics:read",
+    "approvability:write",
+    "security:read",
+    "admin:manage",
+)
+
+
+class PlatformAuthSettings(BaseModel):
+    """Authentication, GitHub OAuth, RBAC, and session configuration for Web Platform (OP-207).
+
+    Secrets (OAuth client secret and local operator bootstrap token) are strictly
+    resolved from environment variable names and never stored inline in YAML.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    github_oauth_client_id: str | None = None
+    github_oauth_client_secret_env: str = "OPENRABBIT_GITHUB_OAUTH_CLIENT_SECRET"
+    bootstrap_token_env: str = "OPENRABBIT_PLATFORM_BOOTSTRAP_TOKEN"
+    bootstrap_admin_logins: list[str] = Field(default_factory=list)
+    allowed_github_orgs: list[str] = Field(default_factory=list)
+    default_oauth_role: PlatformRole = "viewer"
+    session_ttl_hours: int = Field(default=168, ge=1, le=2160)
+    cookie_secure: bool = True
+    allowed_origins: list[str] = Field(default_factory=list)
+    sqlite_path: str | None = None
+
+    @field_validator("github_oauth_client_id", "sqlite_path")
+    @classmethod
+    def _validate_optional_clean_str(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            return None
+        if any(ch in stripped for ch in ("\r", "\n", "\x00")):
+            raise ValueError("platform_auth text fields cannot contain control characters")
+        return stripped
+
+    @field_validator("github_oauth_client_secret_env", "bootstrap_token_env")
+    @classmethod
+    def _validate_secret_env_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped or any(ch in stripped for ch in ("\r", "\n", "\x00")):
+            raise ValueError("platform_auth secret env name must be non-empty")
+        return stripped
+
+    @field_validator("bootstrap_admin_logins", "allowed_github_orgs")
+    @classmethod
+    def _normalise_identity_lists(cls, values: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for raw in values:
+            item = raw.strip().lower()
+            if not item:
+                continue
+            if any(ch in item for ch in ("\r", "\n", "\x00", "/")):
+                raise ValueError("GitHub login/org entries cannot contain slashes or control chars")
+            if item not in cleaned:
+                cleaned.append(item)
+        return cleaned
+
+    @field_validator("allowed_origins")
+    @classmethod
+    def _normalise_allowed_origins(cls, values: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for raw in values:
+            item = raw.strip().rstrip("/")
+            if not item:
+                continue
+            if any(ch in item for ch in ("\r", "\n", "\x00")):
+                raise ValueError("allowed_origins cannot contain control characters")
+            if not item.startswith(("http://", "https://")):
+                raise ValueError("allowed_origins entries must start with http:// or https://")
+            if item not in cleaned:
+                cleaned.append(item)
+        return cleaned

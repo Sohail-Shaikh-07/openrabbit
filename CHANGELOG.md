@@ -4,6 +4,8 @@ All notable changes to OpenRabbit are documented in this file.
 
 ## Unreleased
 
+- Added Web Platform GitHub OAuth 2.0 + PKCE (`S256`) login, local bootstrap operator authentication, 4-tier RBAC (`owner`, `admin`, `reviewer`, `viewer`), scoped `or_live_...` API keys, and Active Sessions management API (`api.auth`, `api.v1.auth_routes`, `PlatformAuthStore`, `PlatformAuthRuntime`, and environment-only `configs.PlatformAuthSettings`) with SHA-256 hashed credential persistence, session-bound HMAC CSRF and `Origin` protection, organization membership gates, dynamic scope clamping on role demotion, and last-owner anti-lockout guards (`OP-207`).
+
 ## v2.3.0 - 2026-12-30
 
 OpenRabbit v2.3.0 ships CodeAnt- and SonarQube-grade Security, Blocking Quality Gates, Stacked PR Awareness, Reaction Learning, and Engineering Intelligence: deterministic PR Secret and Credential scanning (`SEC001`-`SEC013`), lockfile/manifest SCA with OSV.dev CVE enrichment and CycloneDX 1.5 / SPDX 2.3 SBOM generation, GitHub Actions / Dockerfile / Kubernetes / Terraform IaC security scanning (`IAC001`-`IAC010`), 12-language Tree-sitter AST Code Health analysis (`HLTH001`-`HLTH004`), configurable Blocking `A`-`F` Quality Gates and OWASP Top 10 2021 / MITRE CWE / AICPA SOC2 compliance mapping, Greptile-style emoji reaction and thread-reply adaptive confidence learning, Graphite-style Stacked PR incremental slice diffing and dependency trees, Macroscope-style Executive `Status` and `Release Ref Patterns` summaries, and 4-key DORA metrics with scheduled Slack Block Kit and Discord Embed digests.
