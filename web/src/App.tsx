@@ -1,7 +1,16 @@
+import { MultiRepoSettingsView } from "./components/settings/MultiRepoSettingsView";
 import { AppShell } from "./components/shell/AppShell";
 import { LoginGate } from "./components/shell/LoginGate";
 import { AuthProvider, useAuth } from "./stores/authStore";
 import { LiveEventsProvider } from "./stores/liveStore";
+import type { NavSectionId } from "./types/platform";
+
+function renderPlatformSection(section: NavSectionId) {
+  if (section === "code-review") {
+    return <MultiRepoSettingsView />;
+  }
+  return null;
+}
 
 function PlatformRoot() {
   const { loading, principal, demoMode } = useAuth();
@@ -23,7 +32,7 @@ function PlatformRoot() {
 
   return (
     <LiveEventsProvider enabled={Boolean(principal)} demoMode={demoMode}>
-      <AppShell />
+      <AppShell customSectionRenderer={renderPlatformSection} />
     </LiveEventsProvider>
   );
 }

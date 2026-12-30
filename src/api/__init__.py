@@ -64,12 +64,16 @@ from api.server import (
     create_app,
 )
 from api.v1 import (
+    BulkRepoSettingsPatch,
+    LazyGovernanceStoreHolder,
+    MultiRepoGovernanceStore,
     PlatformAuthRuntime,
     PlatformEvent,
     PlatformEventBus,
     SubscriberLimitReachedError,
     build_auth_router,
     build_events_router,
+    build_repo_settings_router,
 )
 
 __all__ = [
@@ -89,6 +93,7 @@ __all__ = [
     "SESSION_COOKIE_NAME",
     "SESSION_TOKEN_PREFIX",
     "AuthenticatedPrincipal",
+    "BulkRepoSettingsPatch",
     "CheckRunEventHandler",
     "CheckRunWebhookEvent",
     "DeliveryClaim",
@@ -102,6 +107,8 @@ __all__ = [
     "IssuedApiKey",
     "IssuedSession",
     "LastOwnerRemovalError",
+    "LazyGovernanceStoreHolder",
+    "MultiRepoGovernanceStore",
     "OAuthExchangeError",
     "PlatformApiKeyRecord",
     "PlatformAuthError",
@@ -127,6 +134,7 @@ __all__ = [
     "WebhookPayloadError",
     "build_auth_router",
     "build_events_router",
+    "build_repo_settings_router",
     "create_app",
     "delivery_state_path",
     "map_webhook_event",

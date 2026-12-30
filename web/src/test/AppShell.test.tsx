@@ -23,15 +23,16 @@ describe("OpenRabbit Web Platform Shell (OP-208)", () => {
     expect(within(nav).getByText("Status & DORA")).toBeInTheDocument();
     expect(within(nav).getByText("Learnings & Graph")).toBeInTheDocument();
 
-    // Tri-state Mixed switch renders aria-checked="mixed" initially and flips cleanly
+    // Tri-state Mixed switch renders aria-checked="mixed" initially on Code Review multi-repo view
     const mixedSwitch = screen.getByRole("switch", {
-      name: "Preview multi-repo governance state",
+      name: "Enable Executive Status summaries",
     });
     expect(mixedSwitch).toHaveAttribute("aria-checked", "mixed");
     fireEvent.click(mixedSwitch);
     expect(mixedSwitch).toHaveAttribute("aria-checked", "true");
 
-    // Seeded live SSE stream items render
+    // Seeded live SSE stream items render in the Live SSE drawer
+    fireEvent.click(screen.getByRole("button", { name: "Toggle live SSE activity feed" }));
     expect(screen.getByText("quality_gate.evaluated")).toBeInTheDocument();
   });
 
@@ -63,15 +64,14 @@ describe("OpenRabbit Web Platform Shell (OP-208)", () => {
     );
   });
 
-  it("pauses and resumes the live SSE event stream and opens the right drawer", () => {
+  it("pauses and resumes the live SSE event stream from the right drawer", () => {
     render(<App initialDemoMode />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
-    expect(screen.getAllByText("paused").length).toBeGreaterThan(0);
-
     fireEvent.click(screen.getByRole("button", { name: "Toggle live SSE activity feed" }));
-    expect(
-      screen.getByRole("complementary", { name: "Live SSE event drawer" }),
-    ).toBeInTheDocument();
+    const drawer = screen.getByRole("complementary", { name: "Live SSE event drawer" });
+    expect(drawer).toBeInTheDocument();
+
+    fireEvent.click(within(drawer).getByRole("button", { name: "Pause" }));
+    expect(screen.getAllByText("paused").length).toBeGreaterThan(0);
   });
 });
