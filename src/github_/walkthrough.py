@@ -19,10 +19,13 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from agents.critic import ConfidenceAssessment
 from github_.pr import LinkedIssue, ParsedFile, PullRequestPayload
+
+if TYPE_CHECKING:
+    from github_.stacks import StackContext
 
 TicketStatus = Literal["compliant", "partial", "unverified", "no_ticket"]
 RequirementStatus = Literal["met", "partial", "unverified"]
@@ -204,6 +207,7 @@ class WalkthroughV2:
     total_files: int = 0
     mermaid_diagram: str | None = None
     confidence: ConfidenceAssessment | None = None
+    stack_context: StackContext | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -213,6 +217,7 @@ class WalkthroughV2:
             "total_files": self.total_files or len(self.file_rows),
             "mermaid_diagram": self.mermaid_diagram,
             "confidence": self.confidence.as_dict() if self.confidence else None,
+            "stack_context": self.stack_context.as_dict() if self.stack_context else None,
         }
 
 
@@ -549,6 +554,7 @@ def build_walkthrough_v2(
     *,
     walkthrough_entries: Sequence[Mapping[str, Any]] = (),
     confidence: ConfidenceAssessment | None = None,
+    stack_context: StackContext | None = None,
 ) -> WalkthroughV2:
     """Build a complete :class:`WalkthroughV2` from parsed PR data and model notes."""
     notes_by_file: dict[str, str] = {}
@@ -588,6 +594,7 @@ def build_walkthrough_v2(
         total_files=len(payload.files),
         mermaid_diagram=diagram,
         confidence=confidence,
+        stack_context=stack_context,
     )
 
 
@@ -611,6 +618,12 @@ def render_walkthrough_v2_sections(walkthrough_v2: Mapping[str, Any]) -> list[st
         badges.append(f"**Merge Confidence**: `{c_score}/{c_max}` (`{c_risk}` risk)")
     if badges:
         lines.extend(["", " | ".join(badges)])
+
+    stack_ctx = walkthrough_v2.get("stack_context")
+    if isinstance(stack_ctx, Mapping) and bool(stack_ctx.get("is_stacked")):
+        stack_md = stack_ctx.get("markdown")
+        if isinstance(stack_md, str) and stack_md.strip():
+            lines.extend(["", stack_md.strip()])
 
     file_rows = walkthrough_v2.get("file_rows")
     if isinstance(file_rows, list) and file_rows:
