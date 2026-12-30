@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from configs.schema import (
     ApprovabilitySettings,
+    DigestSettings,
     GithubSettings,
     KnowledgeSettings,
     MemorySettings,
@@ -46,6 +47,16 @@ _CONNECTOR_SECRET_KEY_MARKERS = ("api_key", "secret", "token", "password", "cred
 _CONNECTOR_SECRET_SAFE_KEYS = {"api_key_env", "token_env"}
 _WEBHOOK_SECRET_KEY_MARKERS = ("secret", "token", "password", "credential")
 _WEBHOOK_SECRET_SAFE_KEYS = {"secret_env"}
+_DIGEST_SECRET_KEY_MARKERS = (
+    "webhook_url",
+    "slack_url",
+    "discord_url",
+    "secret",
+    "token",
+    "password",
+    "credential",
+)
+_DIGEST_SECRET_SAFE_KEYS = {"slack_webhook_url_env", "discord_webhook_url_env"}
 
 
 class ConfigNotFoundError(FileNotFoundError):
@@ -69,6 +80,7 @@ class Settings(BaseModel):
     knowledge: KnowledgeSettings = KnowledgeSettings()
     storage: StorageSettings = StorageSettings()
     approvability: ApprovabilitySettings = ApprovabilitySettings()
+    digests: DigestSettings = DigestSettings()
     workspace: WorkspaceDefaultsSettings = WorkspaceDefaultsSettings()
     _config_dir: Path | None = PrivateAttr(default=None)
     _workspace_root: Path | None = PrivateAttr(default=None)
@@ -162,6 +174,31 @@ class Settings(BaseModel):
             return dsn
         return _persistent_windows_env(self.storage.postgres_dsn_env)
 
+    def resolved_slack_webhook_url(self, env: dict[str, str] | None = None) -> str | None:
+        """Return the Slack incoming webhook URL from its configured environment variable."""
+        source = env if env is not None else os.environ
+        raw = source.get(self.digests.slack_webhook_url_env)
+        if raw and raw.strip():
+            return raw.strip()
+        if env is None:
+            return _persistent_windows_env(self.digests.slack_webhook_url_env)
+        return None
+
+    def resolved_discord_webhook_url(self, env: dict[str, str] | None = None) -> str | None:
+        """Return the Discord webhook URL from its configured environment variable."""
+        source = env if env is not None else os.environ
+        raw = source.get(self.digests.discord_webhook_url_env)
+        if raw and raw.strip():
+            return raw.strip()
+        if env is None:
+            return _persistent_windows_env(self.digests.discord_webhook_url_env)
+        return None
+
+    def resolved_digest_ledger_path(self) -> Path:
+        """Return the SQLite path used for idempotent digest period deliveries."""
+        base = self._config_dir or Path.cwd() / CONFIG_SUBDIR
+        return base / "state" / "digest_deliveries.db"
+
 
 def find_config_file(start: Path) -> Path:
     """Locate the config file by walking up from ``start``.
@@ -243,6 +280,7 @@ def load_settings(
     _reject_inline_model_secrets(overrides)
     _reject_inline_connector_secrets(overrides)
     _reject_inline_webhook_secrets(overrides)
+    _reject_inline_digest_secrets(overrides)
     merged = _deep_merge(raw, overrides)
     settings = Settings.model_validate(merged)
     if repo_config_path is not None:
@@ -272,6 +310,7 @@ def _read_optional_config(path: Path | None) -> dict[str, Any]:
     _reject_inline_model_secrets(raw)
     _reject_inline_connector_secrets(raw)
     _reject_inline_webhook_secrets(raw)
+    _reject_inline_digest_secrets(raw)
     return raw
 
 
@@ -327,10 +366,11 @@ def deep_merge_config(base: dict[str, Any], overrides: dict[str, Any]) -> dict[s
 
 
 def validate_no_inline_secrets(config: dict[str, Any]) -> None:
-    """Reject inline model, connector, or webhook secrets inside a raw config mapping."""
+    """Reject inline model, connector, webhook, or digest secrets inside a raw config mapping."""
     _reject_inline_model_secrets(config)
     _reject_inline_connector_secrets(config)
     _reject_inline_webhook_secrets(config)
+    _reject_inline_digest_secrets(config)
 
 
 def _deep_merge(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
@@ -382,6 +422,22 @@ def _reject_inline_webhook_secrets(config: dict[str, Any]) -> None:
             raise ValueError(
                 f"webhook.{key_text} is not supported. Store the webhook secret in an "
                 "environment variable and set webhook.secret_env to that variable name."
+            )
+
+
+def _reject_inline_digest_secrets(config: dict[str, Any]) -> None:
+    digests_config = config.get("digests")
+    if not isinstance(digests_config, dict):
+        return
+    for key in digests_config:
+        key_text = str(key).strip()
+        normalized = key_text.lower()
+        if normalized in _DIGEST_SECRET_SAFE_KEYS:
+            continue
+        if any(marker in normalized for marker in _DIGEST_SECRET_KEY_MARKERS):
+            raise ValueError(
+                f"digests.{key_text} is not supported. Store Slack/Discord webhook URLs in "
+                "environment variables and set slack_webhook_url_env or discord_webhook_url_env."
             )
 
 
