@@ -596,3 +596,31 @@ def test_v2_2_release_notes_document_release_scope() -> None:
 
     assert "openrabbit v2.2.0" in archive
     assert "sandboxed fix agent" in archive
+
+
+def test_v2_3_release_notes_document_release_scope() -> None:
+    notes = (ROOT / "docs" / "release-v2.3.0.md").read_text(encoding="ascii").lower()
+    archive = (ROOT / "changelog" / "v2.3.0.txt").read_text(encoding="ascii").lower()
+    plan = (ROOT / "docs" / "release-v2.0-plan.md").read_text(encoding="ascii").lower()
+
+    for claim in (
+        "openrabbit v2.3.0 release notes",
+        "op-197",
+        "op-205",
+        "security_engine.secrets",
+        "security_engine.sca_osv",
+        "cyclonedx 1.5",
+        "spdx 2.3",
+        "security_engine.iac",
+        "security_engine.code_health",
+        "security_engine.quality_gates",
+        "adaptivefeedbackstore",
+        "github_.stacks",
+        "analytics.executive_status",
+        "analytics.dora_digests",
+    ):
+        assert claim in notes
+
+    assert "openrabbit v2.3.0" in archive
+    assert "dora" in archive
+    assert "docs/release-v2.3.0.md" in plan
