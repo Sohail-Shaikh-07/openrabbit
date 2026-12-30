@@ -25,6 +25,7 @@ from configs.schema import (
     KnowledgeSettings,
     MemorySettings,
     ModelSettings,
+    PlatformAuthSettings,
     PollingSettings,
     QualityGateSettings,
     QualitySettings,
@@ -57,6 +58,21 @@ _DIGEST_SECRET_KEY_MARKERS = (
     "credential",
 )
 _DIGEST_SECRET_SAFE_KEYS = {"slack_webhook_url_env", "discord_webhook_url_env"}
+_PLATFORM_AUTH_SECRET_KEY_MARKERS = (
+    "client_secret",
+    "oauth_secret",
+    "session_secret",
+    "bootstrap_token",
+    "secret",
+    "token",
+    "password",
+    "credential",
+    "api_key",
+)
+_PLATFORM_AUTH_SECRET_SAFE_KEYS = {
+    "github_oauth_client_secret_env",
+    "bootstrap_token_env",
+}
 
 
 class ConfigNotFoundError(FileNotFoundError):
@@ -81,6 +97,7 @@ class Settings(BaseModel):
     storage: StorageSettings = StorageSettings()
     approvability: ApprovabilitySettings = ApprovabilitySettings()
     digests: DigestSettings = DigestSettings()
+    platform_auth: PlatformAuthSettings = PlatformAuthSettings()
     workspace: WorkspaceDefaultsSettings = WorkspaceDefaultsSettings()
     _config_dir: Path | None = PrivateAttr(default=None)
     _workspace_root: Path | None = PrivateAttr(default=None)
@@ -199,6 +216,37 @@ class Settings(BaseModel):
         base = self._config_dir or Path.cwd() / CONFIG_SUBDIR
         return base / "state" / "digest_deliveries.db"
 
+    def resolved_github_oauth_client_secret(self, env: dict[str, str] | None = None) -> str | None:
+        """Return the GitHub OAuth client secret from its configured environment variable."""
+        source = env if env is not None else os.environ
+        raw = source.get(self.platform_auth.github_oauth_client_secret_env)
+        if raw and raw.strip():
+            return raw.strip()
+        if env is None:
+            return _persistent_windows_env(self.platform_auth.github_oauth_client_secret_env)
+        return None
+
+    def resolved_platform_bootstrap_token(self, env: dict[str, str] | None = None) -> str | None:
+        """Return the local self-hosted bootstrap operator token from its env var."""
+        source = env if env is not None else os.environ
+        raw = source.get(self.platform_auth.bootstrap_token_env)
+        if raw and raw.strip():
+            return raw.strip()
+        if env is None:
+            return _persistent_windows_env(self.platform_auth.bootstrap_token_env)
+        return None
+
+    def resolved_platform_auth_db_path(self) -> Path:
+        """Return the SQLite database path used for platform users, sessions, and API keys."""
+        if self.platform_auth.sqlite_path:
+            raw = Path(self.platform_auth.sqlite_path).expanduser()
+            if raw.is_absolute():
+                return raw
+            base = self._config_dir or Path.cwd() / CONFIG_SUBDIR
+            return (base / raw).resolve()
+        base = self._config_dir or Path.cwd() / CONFIG_SUBDIR
+        return base / "state" / "platform_auth.db"
+
 
 def find_config_file(start: Path) -> Path:
     """Locate the config file by walking up from ``start``.
@@ -281,6 +329,7 @@ def load_settings(
     _reject_inline_connector_secrets(overrides)
     _reject_inline_webhook_secrets(overrides)
     _reject_inline_digest_secrets(overrides)
+    _reject_inline_platform_auth_secrets(overrides)
     merged = _deep_merge(raw, overrides)
     settings = Settings.model_validate(merged)
     if repo_config_path is not None:
@@ -311,6 +360,7 @@ def _read_optional_config(path: Path | None) -> dict[str, Any]:
     _reject_inline_connector_secrets(raw)
     _reject_inline_webhook_secrets(raw)
     _reject_inline_digest_secrets(raw)
+    _reject_inline_platform_auth_secrets(raw)
     return raw
 
 
@@ -366,11 +416,12 @@ def deep_merge_config(base: dict[str, Any], overrides: dict[str, Any]) -> dict[s
 
 
 def validate_no_inline_secrets(config: dict[str, Any]) -> None:
-    """Reject inline model, connector, webhook, or digest secrets inside a raw config mapping."""
+    """Reject inline model, connector, webhook, digest, or platform_auth secrets."""
     _reject_inline_model_secrets(config)
     _reject_inline_connector_secrets(config)
     _reject_inline_webhook_secrets(config)
     _reject_inline_digest_secrets(config)
+    _reject_inline_platform_auth_secrets(config)
 
 
 def _deep_merge(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
@@ -438,6 +489,23 @@ def _reject_inline_digest_secrets(config: dict[str, Any]) -> None:
             raise ValueError(
                 f"digests.{key_text} is not supported. Store Slack/Discord webhook URLs in "
                 "environment variables and set slack_webhook_url_env or discord_webhook_url_env."
+            )
+
+
+def _reject_inline_platform_auth_secrets(config: dict[str, Any]) -> None:
+    auth_config = config.get("platform_auth")
+    if not isinstance(auth_config, dict):
+        return
+    for key in auth_config:
+        key_text = str(key).strip()
+        normalized = key_text.lower()
+        if normalized in _PLATFORM_AUTH_SECRET_SAFE_KEYS:
+            continue
+        if any(marker in normalized for marker in _PLATFORM_AUTH_SECRET_KEY_MARKERS):
+            raise ValueError(
+                f"platform_auth.{key_text} is not supported. Store OAuth client secrets and "
+                "bootstrap tokens in environment variables and set github_oauth_client_secret_env "
+                "or bootstrap_token_env."
             )
 
 
