@@ -41,6 +41,11 @@ from api.v1.repo_settings_routes import (
     MultiRepoGovernanceStore,
     build_repo_settings_router,
 )
+from api.v1.workspace_routes import (
+    LazyWorkspaceStoreHolder,
+    WorkspaceConnectionsStore,
+    build_workspace_router,
+)
 from configs import GITHUB_APP_WEBHOOK_EVENTS, Settings
 from github_ import (
     GitHubAppCredentialsStore,
@@ -102,6 +107,7 @@ def create_app(
     event_bus: PlatformEventBus | None = None,
     governance_store: MultiRepoGovernanceStore | None = None,
     personal_store: PersonalSettingsStore | None = None,
+    workspace_store: WorkspaceConnectionsStore | None = None,
 ) -> FastAPI:
     """Create an application bound to validated OpenRabbit settings."""
     app = FastAPI(
@@ -112,6 +118,9 @@ def create_app(
         openapi_url=None,
     )
 
+    creds_store = app_credentials_store or GitHubAppCredentialsStore(
+        settings.resolved_workspace_root() / ".openrabbit" / "github_app.json"
+    )
     auth_runtime = PlatformAuthRuntime(
         settings,
         store=auth_store,
@@ -121,17 +130,23 @@ def create_app(
     bus = event_bus or PlatformEventBus()
     gov_holder = LazyGovernanceStoreHolder(settings, store=governance_store)
     personal_holder = LazyPersonalSettingsHolder(settings, store=personal_store)
+    workspace_holder = LazyWorkspaceStoreHolder(settings, store=workspace_store)
     app.state.auth_runtime = auth_runtime
     app.state.event_bus = bus
     app.state.governance_holder = gov_holder
     app.state.personal_holder = personal_holder
+    app.state.workspace_holder = workspace_holder
     app.include_router(build_auth_router(auth_runtime))
     app.include_router(build_events_router(auth_runtime, bus))
     app.include_router(build_repo_settings_router(auth_runtime, gov_holder, event_bus=bus))
     app.include_router(build_personal_settings_router(auth_runtime, personal_holder, event_bus=bus))
-
-    creds_store = app_credentials_store or GitHubAppCredentialsStore(
-        settings.resolved_workspace_root() / ".openrabbit" / "github_app.json"
+    app.include_router(
+        build_workspace_router(
+            auth_runtime,
+            workspace_holder,
+            creds_store,
+            event_bus=bus,
+        )
     )
     state_store = manifest_state_store or ManifestStateStore()
     registration_lock = asyncio.Lock()

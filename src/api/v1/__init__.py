@@ -21,11 +21,17 @@ from api.v1.repo_settings_routes import (
     MultiRepoGovernanceStore,
     build_repo_settings_router,
 )
+from api.v1.workspace_routes import (
+    LazyWorkspaceStoreHolder,
+    WorkspaceConnectionsStore,
+    build_workspace_router,
+)
 
 __all__ = [
     "BulkRepoSettingsPatch",
     "LazyGovernanceStoreHolder",
     "LazyPersonalSettingsHolder",
+    "LazyWorkspaceStoreHolder",
     "MultiRepoGovernanceStore",
     "PersonalPreferencesPatch",
     "PersonalSettingsStore",
@@ -33,8 +39,10 @@ __all__ = [
     "PlatformEvent",
     "PlatformEventBus",
     "SubscriberLimitReachedError",
+    "WorkspaceConnectionsStore",
     "build_auth_router",
     "build_events_router",
     "build_personal_settings_router",
     "build_repo_settings_router",
+    "build_workspace_router",
 ]
