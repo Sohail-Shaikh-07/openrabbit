@@ -9,6 +9,12 @@ from api.v1.events import (
     SubscriberLimitReachedError,
     build_events_router,
 )
+from api.v1.personal_settings_routes import (
+    LazyPersonalSettingsHolder,
+    PersonalPreferencesPatch,
+    PersonalSettingsStore,
+    build_personal_settings_router,
+)
 from api.v1.repo_settings_routes import (
     BulkRepoSettingsPatch,
     LazyGovernanceStoreHolder,
@@ -19,12 +25,16 @@ from api.v1.repo_settings_routes import (
 __all__ = [
     "BulkRepoSettingsPatch",
     "LazyGovernanceStoreHolder",
+    "LazyPersonalSettingsHolder",
     "MultiRepoGovernanceStore",
+    "PersonalPreferencesPatch",
+    "PersonalSettingsStore",
     "PlatformAuthRuntime",
     "PlatformEvent",
     "PlatformEventBus",
     "SubscriberLimitReachedError",
     "build_auth_router",
     "build_events_router",
+    "build_personal_settings_router",
     "build_repo_settings_router",
 ]

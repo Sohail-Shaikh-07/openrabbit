@@ -31,6 +31,11 @@ from api.dispatch import (
 )
 from api.v1.auth_routes import PlatformAuthRuntime, build_auth_router
 from api.v1.events import PlatformEventBus, build_events_router
+from api.v1.personal_settings_routes import (
+    LazyPersonalSettingsHolder,
+    PersonalSettingsStore,
+    build_personal_settings_router,
+)
 from api.v1.repo_settings_routes import (
     LazyGovernanceStoreHolder,
     MultiRepoGovernanceStore,
@@ -96,6 +101,7 @@ def create_app(
     auth_env: dict[str, str] | None = None,
     event_bus: PlatformEventBus | None = None,
     governance_store: MultiRepoGovernanceStore | None = None,
+    personal_store: PersonalSettingsStore | None = None,
 ) -> FastAPI:
     """Create an application bound to validated OpenRabbit settings."""
     app = FastAPI(
@@ -114,12 +120,15 @@ def create_app(
     )
     bus = event_bus or PlatformEventBus()
     gov_holder = LazyGovernanceStoreHolder(settings, store=governance_store)
+    personal_holder = LazyPersonalSettingsHolder(settings, store=personal_store)
     app.state.auth_runtime = auth_runtime
     app.state.event_bus = bus
     app.state.governance_holder = gov_holder
+    app.state.personal_holder = personal_holder
     app.include_router(build_auth_router(auth_runtime))
     app.include_router(build_events_router(auth_runtime, bus))
     app.include_router(build_repo_settings_router(auth_runtime, gov_holder, event_bus=bus))
+    app.include_router(build_personal_settings_router(auth_runtime, personal_holder, event_bus=bus))
 
     creds_store = app_credentials_store or GitHubAppCredentialsStore(
         settings.resolved_workspace_root() / ".openrabbit" / "github_app.json"
