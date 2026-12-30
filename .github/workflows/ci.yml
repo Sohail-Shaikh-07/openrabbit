@@ -65,6 +65,34 @@ jobs:
       - name: Build wheel + sdist
         run: poetry build
 
+  web:
+    name: Web Platform (typecheck, test, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Vitest unit & component tests
+        run: npm test
+
+      - name: Vite production bundle build
+        run: npm run build
+
   docker:
     name: Docker image and compose
     runs-on: ubuntu-latest

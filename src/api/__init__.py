@@ -63,7 +63,14 @@ from api.server import (
     WebhookAcceptedResponse,
     create_app,
 )
-from api.v1 import PlatformAuthRuntime, build_auth_router
+from api.v1 import (
+    PlatformAuthRuntime,
+    PlatformEvent,
+    PlatformEventBus,
+    SubscriberLimitReachedError,
+    build_auth_router,
+    build_events_router,
+)
 
 __all__ = [
     "API_KEY_TOKEN_PREFIX",
@@ -100,6 +107,8 @@ __all__ = [
     "PlatformAuthError",
     "PlatformAuthRuntime",
     "PlatformAuthStore",
+    "PlatformEvent",
+    "PlatformEventBus",
     "PlatformSessionRecord",
     "PlatformUser",
     "PushEventHandler",
@@ -110,12 +119,14 @@ __all__ = [
     "ReviewThreadWebhookEvent",
     "RolePermissionError",
     "SQLiteDeliveryStateStore",
+    "SubscriberLimitReachedError",
     "WebhookAcceptedResponse",
     "WebhookDispatchPlan",
     "WebhookDispatchRequest",
     "WebhookEventDispatcher",
     "WebhookPayloadError",
     "build_auth_router",
+    "build_events_router",
     "create_app",
     "delivery_state_path",
     "map_webhook_event",
