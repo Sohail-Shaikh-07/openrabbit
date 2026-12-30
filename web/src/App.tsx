@@ -1,5 +1,6 @@
 import { MultiRepoSettingsView } from "./components/settings/MultiRepoSettingsView";
 import { PersonalSettingsView } from "./components/settings/PersonalSettingsView";
+import { WorkspaceConnectionsView } from "./components/settings/WorkspaceConnectionsView";
 import { AppShell } from "./components/shell/AppShell";
 import { LoginGate } from "./components/shell/LoginGate";
 import { AuthProvider, useAuth } from "./stores/authStore";
@@ -12,6 +13,9 @@ function renderPlatformSection(section: NavSectionId) {
   }
   if (section === "personal") {
     return <PersonalSettingsView />;
+  }
+  if (section === "workspace") {
+    return <WorkspaceConnectionsView />;
   }
   return null;
 }
