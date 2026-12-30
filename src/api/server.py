@@ -30,6 +30,7 @@ from api.dispatch import (
     WebhookPayloadError,
 )
 from api.v1.auth_routes import PlatformAuthRuntime, build_auth_router
+from api.v1.events import PlatformEventBus, build_events_router
 from configs import GITHUB_APP_WEBHOOK_EVENTS, Settings
 from github_ import (
     GitHubAppCredentialsStore,
@@ -88,6 +89,7 @@ def create_app(
     auth_store: PlatformAuthStore | None = None,
     oauth_http_transport: httpx.AsyncBaseTransport | None = None,
     auth_env: dict[str, str] | None = None,
+    event_bus: PlatformEventBus | None = None,
 ) -> FastAPI:
     """Create an application bound to validated OpenRabbit settings."""
     app = FastAPI(
@@ -104,8 +106,11 @@ def create_app(
         oauth_http_transport=oauth_http_transport,
         env=auth_env,
     )
+    bus = event_bus or PlatformEventBus()
     app.state.auth_runtime = auth_runtime
+    app.state.event_bus = bus
     app.include_router(build_auth_router(auth_runtime))
+    app.include_router(build_events_router(auth_runtime, bus))
 
     creds_store = app_credentials_store or GitHubAppCredentialsStore(
         settings.resolved_workspace_root() / ".openrabbit" / "github_app.json"
@@ -403,6 +408,7 @@ def create_app(
             dispatch_plan.request,
             delivery_id,
             delivery_store,
+            bus,
         )
         return WebhookAcceptedResponse(
             event=event_name,
@@ -499,10 +505,31 @@ async def _dispatch_safely(
     request: WebhookDispatchRequest,
     delivery_id: str | None,
     delivery_store: SQLiteDeliveryStateStore | None = None,
+    event_bus: PlatformEventBus | None = None,
 ) -> None:
+    if event_bus is not None:
+        event_bus.publish(
+            "webhook.dispatch_started",
+            {
+                "pr_number": request.pr_number,
+                "delivery_id": delivery_id,
+                "operation": _delivery_operation(request),
+            },
+            repository=request.repository,
+        )
     try:
         await dispatcher.dispatch(request)
     except Exception as exc:
+        if event_bus is not None:
+            event_bus.publish(
+                "webhook.dispatch_failed",
+                {
+                    "pr_number": request.pr_number,
+                    "delivery_id": delivery_id,
+                    "error_type": type(exc).__name__,
+                },
+                repository=request.repository,
+            )
         if delivery_store is not None and delivery_id is not None:
             try:
                 delivery_store.mark_failed(delivery_id, error_type=type(exc).__name__)
@@ -520,6 +547,16 @@ async def _dispatch_safely(
             type(exc).__name__,
         )
     else:
+        if event_bus is not None:
+            event_bus.publish(
+                "webhook.dispatch_succeeded",
+                {
+                    "pr_number": request.pr_number,
+                    "delivery_id": delivery_id,
+                    "operation": _delivery_operation(request),
+                },
+                repository=request.repository,
+            )
         if delivery_store is not None and delivery_id is not None:
             try:
                 delivery_store.mark_succeeded(delivery_id)

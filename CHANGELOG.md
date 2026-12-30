@@ -4,6 +4,7 @@ All notable changes to OpenRabbit are documented in this file.
 
 ## Unreleased
 
+- Added OpenRabbit Web Platform (`web/`) React 19 + TypeScript + Vite + Tailwind CSS v4 dark-first design system (`web/DESIGN.md`, `web/src/styles/theme.css`), collapsible navigation shell across all 8 platform domains, `Ctrl/Cmd+K` command palette, tri-state `Mixed` governance switch, GitHub OAuth / Bootstrap Operator login gate, and live Server-Sent Events (SSE) client/server store (`api.v1.events.PlatformEventBus`, `GET /api/v1/events/stream`, `GET /api/v1/events/recent`) with `Last-Event-ID` replay and bounded subscriber backpressure (`OP-208`).
 - Added Web Platform GitHub OAuth 2.0 + PKCE (`S256`) login, local bootstrap operator authentication, 4-tier RBAC (`owner`, `admin`, `reviewer`, `viewer`), scoped `or_live_...` API keys, and Active Sessions management API (`api.auth`, `api.v1.auth_routes`, `PlatformAuthStore`, `PlatformAuthRuntime`, and environment-only `configs.PlatformAuthSettings`) with SHA-256 hashed credential persistence, session-bound HMAC CSRF and `Origin` protection, organization membership gates, dynamic scope clamping on role demotion, and last-owner anti-lockout guards (`OP-207`).
 
 ## v2.3.0 - 2026-12-30
