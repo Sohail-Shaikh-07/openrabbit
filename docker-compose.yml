@@ -30,6 +30,41 @@ services:
       retries: 3
       start_period: 10s
 
+  openrabbit-platform:
+    profiles: ["platform"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: openrabbit:latest
+    container_name: openrabbit-platform
+    command: ["server", "--ui", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      OPENRABBIT_GITHUB__TOKEN: ${OPENRABBIT_GITHUB__TOKEN:-}
+      OPENRABBIT_PLATFORM_BOOTSTRAP_TOKEN: ${OPENRABBIT_PLATFORM_BOOTSTRAP_TOKEN:-}
+      OPENRABBIT_GITHUB_OAUTH_CLIENT_SECRET: ${OPENRABBIT_GITHUB_OAUTH_CLIENT_SECRET:-}
+    volumes:
+      - ${OPENRABBIT_WORKSPACE:-./}:/workspace
+      - openrabbit_platform_data:/home/openrabbit/.openrabbit
+    ports:
+      - "${OPENRABBIT_PORT:-8000}:8000"
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+        ]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
   qdrant:
     image: qdrant/qdrant:v1.12.4
     container_name: openrabbit-qdrant
@@ -46,6 +81,34 @@ services:
       retries: 5
       start_period: 10s
 
+  postgres:
+    profiles: ["postgres", "platform"]
+    image: postgres:16-alpine
+    container_name: openrabbit-postgres
+    environment:
+      POSTGRES_DB: ${OPENRABBIT_POSTGRES_DB:-openrabbit}
+      POSTGRES_USER: ${OPENRABBIT_POSTGRES_USER:-openrabbit}
+      POSTGRES_PASSWORD: ${OPENRABBIT_POSTGRES_PASSWORD:-openrabbit_local}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER:-openrabbit} -d $${POSTGRES_DB:-openrabbit}",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
 volumes:
   qdrant_data:
     name: openrabbit_qdrant_data
+  openrabbit_platform_data:
+    name: openrabbit_platform_data
+  postgres_data:
+    name: openrabbit_postgres_data
