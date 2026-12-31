@@ -16,6 +16,7 @@ from typing import Any, TextIO
 from agents.critic import compute_confidence_assessment
 from cli.commands.detection_modes import resolve_detection_profile
 from cli.commands.history import load_pr_history
+from cli.commands.output import render_json
 from cli.commands.review_context import (
     filter_model_review_context,
     repository_path_key,
@@ -27,6 +28,7 @@ from cli.logging import get_logger
 from configs.schema import QualitySettings
 from configs.settings import Settings
 from github_ import GitHubAuthError, GitHubClient, PullRequestParser, RepositoryHandle
+from github_.local_diff import LocalDiffMode, collect_local_git_payload
 from github_.publisher import GitHubPublisher
 from knowledge.context import load_connector_context
 from knowledge.diagnostics import build_context_precision_diagnostics
@@ -46,6 +48,7 @@ from rag.retriever import RetrievalResult
 from rag.scanner import FileKind, RepositoryScanner
 from ranking.ranker import RankedFinding
 from review_controls import prepare_review_controls
+from security_engine.quality_gates import evaluate_quality_gate
 
 _log = get_logger(__name__)
 _MAX_DIRECT_GUIDELINES = 8
@@ -325,6 +328,15 @@ async def run_review(
         if run_agents
         else None
     )
+    total_changed_lines = sum(
+        max(0, int(f.file.additions) + int(f.file.deletions)) for f in payload.files
+    )
+    quality_gate_eval = evaluate_quality_gate(
+        ranked,
+        policy=settings.quality_gates,
+        quality_results=quality_results,
+        total_changed_lines=total_changed_lines or None,
+    )
     return {
         "repo": handle.full_name,
         "number": payload.number,
@@ -348,6 +360,7 @@ async def run_review(
         "dropped_findings_count": dropped_findings_count,
         "critic_dropped_count": critic_dropped_count,
         "confidence_score": (final_confidence.as_dict() if final_confidence is not None else None),
+        "quality_gate_evaluation": quality_gate_eval.as_dict(),
         "skipped_paths_count": len(skipped_paths),
         "skipped_paths": skipped_paths,
         "ast_instruction_count": len(controls_result.ast_matches),
@@ -377,11 +390,295 @@ async def run_review(
     }
 
 
+async def run_local_review(
+    settings: Settings,
+    *,
+    local_mode: LocalDiffMode | str = LocalDiffMode.LOCAL,
+    base_ref: str | None = None,
+    repo: str | None = None,
+    workspace: Path | None = None,
+    include_untracked: bool = True,
+    env: dict[str, str] | None = None,
+    run_agents: bool = True,
+    agent_runner: AgentRunner | None = None,
+    context_loader: ContextLoader | None = None,
+    memory_store: PullRequestMemoryBackend | None = None,
+    quality_gate_runner: QualityGateRunner | None = None,
+) -> dict[str, object]:
+    """Review uncommitted working-tree, staged, or unpushed branch changes offline."""
+    effective_workspace = (workspace or settings.resolved_workspace_root()).resolve()
+    collection = await asyncio.to_thread(
+        collect_local_git_payload,
+        effective_workspace,
+        mode=local_mode,
+        base_ref=base_ref,
+        configured_repo=(repo or settings.repository.target),
+        include_untracked=include_untracked,
+    )
+    original_payload = collection.payload
+    controls_result = await prepare_review_controls(
+        original_payload,
+        settings.review,
+        source_loader=collection.source_loader,
+    )
+    payload = controls_result.filtered_payload
+
+    hunk_total = sum(len(f.hunks) for f in original_payload.files)
+    binary_count = sum(1 for f in original_payload.files if f.is_binary)
+    ranked: list[RankedFinding] = []
+    dropped_findings_count = 0
+    critic_dropped_count = 0
+    active_detection_mode = settings.review.detection_mode
+    budget_skipped = False
+    budget_skip_reason: str | None = None
+    estimated_tokens = 0
+    estimated_cost_usd = 0.0
+    usage_telemetry: dict[str, Any] = {}
+    retrieval_result: Any | None = None
+    memory_enabled = settings.memory.enabled
+    memory_error: str | None = None
+    pr_history: PullRequestHistory | None = None
+    learning_count = 0
+
+    if memory_enabled and settings.memory.learnings_enabled:
+        try:
+            store_candidate = memory_store
+            if store_candidate is None and settings.resolved_memory_path().exists():
+                store_candidate = SQLitePullRequestMemory(settings.resolved_memory_path())
+            if isinstance(store_candidate, SQLitePullRequestMemory):
+                learnings = store_candidate.list_learnings(collection.repo_label)
+                learning_count = len(learnings)
+                if learnings:
+                    pr_history = PullRequestHistory.from_payload(
+                        repo=collection.repo_label,
+                        payload=payload,
+                        local=None,
+                        conversation=[],
+                        learnings=learnings,
+                    )
+        except Exception as exc:
+            memory_error = type(exc).__name__
+            _log.warning(
+                "review.local_learnings_failed",
+                error=str(exc),
+                error_type=type(exc).__name__,
+            )
+
+    quality_results: list[ToolRunResult] = []
+    quality_error: str | None = None
+    skipped_paths = [item.as_dict() for item in controls_result.skipped_paths]
+    connector_context_summary: dict[str, object] = {}
+    model_pr_history = pr_history
+    model_quality_results = quality_results
+
+    if run_agents and settings.quality.enabled:
+        quality_runner = quality_gate_runner or run_local_quality_gates
+        try:
+            quality_results = await quality_runner(
+                collection.repo_root,
+                settings.quality,
+            )
+        except Exception as exc:
+            quality_error = type(exc).__name__
+            _log.warning(
+                "review.quality_gates_failed",
+                error=str(exc),
+                error_type=type(exc).__name__,
+            )
+
+    has_reviewable_diff = any(not f.is_binary and f.hunks for f in payload.files)
+    if run_agents and has_reviewable_diff:
+        detection_profile = resolve_detection_profile(settings.review.detection_mode)
+        try:
+            if context_loader is not None:
+                retrieval_result = await context_loader(payload)
+            else:
+                retrieval_result = await _load_review_context(
+                    payload,
+                    workspace=collection.repo_root,
+                    graph_max_hops=detection_profile.graph_max_hops,
+                )
+        except Exception as exc:
+            _log.warning(
+                "review.context_failed",
+                error=str(exc),
+                error_type=type(exc).__name__,
+            )
+            retrieval_result = None
+        retrieval_result = _merge_direct_repository_guidelines(
+            retrieval_result,
+            workspace=collection.repo_root,
+            pr_payload=payload,
+        )
+        connector_context = load_connector_context(
+            settings,
+            payload,
+            repo=collection.repo_label,
+            env=env,
+            retrieval_result=retrieval_result,
+        )
+        retrieval_result = connector_context.retrieval_result
+        connector_context_summary = connector_context.summary
+        model_context = filter_model_review_context(
+            controls_result,
+            retrieval_result=retrieval_result,
+            pr_history=pr_history,
+            quality_results=quality_results,
+        )
+        retrieval_result = model_context.retrieval_result
+        model_pr_history = model_context.pr_history
+        model_quality_results = model_context.quality_results
+        if agent_runner is None:
+            pipeline_result = await run_agent_review(
+                payload,
+                settings=settings,
+                retrieval_result=retrieval_result,
+                pr_history=model_pr_history,
+                quality_results=model_quality_results,
+                controls_result=controls_result,
+                env=env,
+            )
+        else:
+            pipeline_result = await agent_runner(
+                payload,
+                settings=settings,
+                retrieval_result=retrieval_result,
+                pr_history=model_pr_history,
+                quality_results=model_quality_results,
+                env=env,
+            )
+        ranked = pipeline_result.ranked_findings
+        dropped_findings_count = pipeline_result.dropped_findings_count
+        critic_dropped_count = pipeline_result.critic_dropped_count
+        active_detection_mode = getattr(
+            pipeline_result, "detection_mode", settings.review.detection_mode
+        )
+        budget_skipped = bool(getattr(pipeline_result, "budget_skipped", False))
+        budget_skip_reason = getattr(pipeline_result, "budget_skip_reason", None)
+        estimated_tokens = int(getattr(pipeline_result, "estimated_tokens", 0) or 0)
+        estimated_cost_usd = float(getattr(pipeline_result, "estimated_cost_usd", 0.0) or 0.0)
+        raw_usage = getattr(pipeline_result, "usage_telemetry", None)
+        if isinstance(raw_usage, dict):
+            usage_telemetry = raw_usage
+        if agent_runner is not None:
+            ranked, skipped_findings = _exclude_skipped_ranked(
+                ranked,
+                skipped_path_keys(controls_result),
+                repository_paths={
+                    repository_path_key(file_.path)
+                    for file_ in controls_result.filtered_payload.files
+                }
+                | {item.path for item in controls_result.skipped_paths},
+            )
+            dropped_findings_count += skipped_findings
+        if pipeline_result.skipped_paths is not None:
+            skipped_paths = pipeline_result.skipped_paths
+
+    context_loaded = _has_retrieval_context(retrieval_result)
+    context_provenance = _context_provenance(retrieval_result)
+    context_diagnostics = build_context_precision_diagnostics(
+        retrieval_result,
+        connector_context=connector_context_summary,
+        pr_payload=payload,
+        pr_history=model_pr_history,
+        quality_results=model_quality_results,
+        command="review",
+    )
+    final_confidence = (
+        compute_confidence_assessment(
+            [rf.finding for rf in ranked],
+            pr_payload=payload,
+            quality_results=quality_results,
+        )
+        if run_agents
+        else None
+    )
+    total_changed_lines = sum(
+        max(0, int(f.file.additions) + int(f.file.deletions)) for f in payload.files
+    )
+    quality_gate_eval = evaluate_quality_gate(
+        ranked,
+        policy=settings.quality_gates,
+        quality_results=quality_results,
+        total_changed_lines=total_changed_lines or None,
+    )
+    return {
+        "local_review": True,
+        "target_kind": collection.mode.value,
+        "branch": collection.branch_name,
+        "base_ref": collection.base_ref,
+        "repo": collection.repo_label,
+        "number": 0,
+        "title": payload.pull_request.title,
+        "state": "local",
+        "head_sha": collection.head_sha[:12],
+        "files_changed": len(original_payload.files),
+        "binary_files": binary_count,
+        "hunks": hunk_total,
+        "commits": len(original_payload.commits),
+        "dry_run": True,
+        "mode": ReviewMode.FULL.value,
+        "detection_mode": active_detection_mode,
+        "budget_skipped": budget_skipped,
+        "budget_skip_reason": budget_skip_reason,
+        "estimated_tokens": estimated_tokens,
+        "estimated_cost_usd": estimated_cost_usd,
+        "usage_telemetry": usage_telemetry,
+        "findings_count": len(ranked),
+        "published_findings_count": 0,
+        "dropped_findings_count": dropped_findings_count,
+        "critic_dropped_count": critic_dropped_count,
+        "confidence_score": (final_confidence.as_dict() if final_confidence is not None else None),
+        "quality_gate_evaluation": quality_gate_eval.as_dict(),
+        "skipped_paths_count": len(skipped_paths),
+        "skipped_paths": skipped_paths,
+        "ast_instruction_count": len(controls_result.ast_matches),
+        "review_control_warning_count": len(controls_result.warnings),
+        "review_control_warnings": [item.as_dict() for item in controls_result.warnings],
+        "ast_unsupported_path_count": len(controls_result.unsupported_paths),
+        "context_loaded": context_loaded,
+        "context_provenance": context_provenance,
+        "context_diagnostics": context_diagnostics,
+        "connector_context": connector_context_summary,
+        "findings": _serialize_ranked_findings(ranked, None),
+        "comments_posted": False,
+        "publish_status": "budget_skipped" if budget_skipped else "local",
+        "memory_enabled": memory_enabled,
+        "memory_context": _memory_context_label(memory_enabled, pr_history, memory_error),
+        "last_reviewed_sha": "",
+        "learning_count": learning_count,
+        "conversation_count": 0,
+        "guideline_sources": _guideline_sources(context_provenance),
+        "linked_issue_count": 0,
+        "memory_status_counts": {},
+        "memory_error": memory_error,
+        "quality_gates": [result.as_dict() for result in quality_results],
+        "quality_status_counts": _quality_status_counts(quality_results),
+        "quality_diagnostics_count": sum(len(result.diagnostics) for result in quality_results),
+        "quality_error": quality_error,
+    }
+
+
+def render_review_json(summary: dict[str, object], out: TextIO) -> None:
+    """Serialize ``run_review`` or ``run_local_review`` output as deterministic JSON."""
+    render_json(summary, out)
+
+
 def render_summary(summary: dict[str, object], out: TextIO) -> None:
-    """Pretty-print the dict returned by :func:`run_review`."""
-    if summary.get("dry_run"):
+    """Pretty-print the dict returned by :func:`run_review` or :func:`run_local_review`."""
+    is_local = bool(summary.get("local_review"))
+    if summary.get("dry_run") and not is_local:
         print("[DRY RUN] No comments will be posted.", file=out)
-    print(f"PR #{summary['number']} on {summary['repo']}", file=out)
+    if is_local:
+        target_kind = str(summary.get("target_kind", "local"))
+        print(f"Local review ({target_kind}) on {summary['repo']}", file=out)
+        branch = summary.get("branch")
+        base_ref = summary.get("base_ref")
+        if isinstance(branch, str) and branch:
+            base_text = f" (base: {base_ref})" if isinstance(base_ref, str) and base_ref else ""
+            print(f"  Branch:       {branch}{base_text}", file=out)
+    else:
+        print(f"PR #{summary['number']} on {summary['repo']}", file=out)
     print(f"  Title:        {summary['title']}", file=out)
     print(f"  State:        {summary['state']}", file=out)
     print(f"  Head SHA:     {summary['head_sha']}", file=out)
@@ -403,6 +700,12 @@ def render_summary(summary: dict[str, object], out: TextIO) -> None:
         risk = raw_confidence.get("merge_risk")
         if isinstance(display, str) and isinstance(label, str) and isinstance(risk, str):
             print(f"  Confidence:   {display} ({label} | risk: {risk})", file=out)
+    raw_gate = summary.get("quality_gate_evaluation")
+    if isinstance(raw_gate, dict):
+        grade = raw_gate.get("overall_grade")
+        gate_status = raw_gate.get("status")
+        if isinstance(grade, str) and isinstance(gate_status, str):
+            print(f"  Quality Gate: {grade} ({gate_status})", file=out)
     dropped = summary.get("dropped_findings_count")
     if isinstance(dropped, int) and dropped > 0:
         print(f"  Dropped:      {dropped} ungrounded", file=out)
@@ -470,6 +773,8 @@ def render_summary(summary: dict[str, object], out: TextIO) -> None:
         print("  Published:    no new findings to post", file=out)
     elif publish_status == "dry_run":
         print("  Published:    no (dry run)", file=out)
+    elif publish_status == "local":
+        print("  Published:    no (local pre-PR review)", file=out)
     memory_enabled = summary.get("memory_enabled")
     if isinstance(memory_enabled, bool):
         print(f"  Memory:       {'enabled' if memory_enabled else 'disabled'}", file=out)
@@ -515,6 +820,30 @@ def run_review_blocking(
     """Synchronous wrapper used by the Typer command."""
     return asyncio.run(
         run_review(settings, number=number, repo=repo, env=env, dry_run=dry_run, mode=mode)
+    )
+
+
+def run_local_review_blocking(
+    settings: Settings,
+    *,
+    local_mode: LocalDiffMode | str = LocalDiffMode.LOCAL,
+    base_ref: str | None = None,
+    repo: str | None = None,
+    workspace: Path | None = None,
+    include_untracked: bool = True,
+    env: dict[str, str] | None = None,
+) -> dict[str, object]:
+    """Synchronous wrapper for Pre-PR local Git diff reviews."""
+    return asyncio.run(
+        run_local_review(
+            settings,
+            local_mode=local_mode,
+            base_ref=base_ref,
+            repo=repo,
+            workspace=workspace,
+            include_untracked=include_untracked,
+            env=env,
+        )
     )
 
 
