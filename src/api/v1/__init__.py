@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+from api.v1.approvability_routes import (
+    DEFAULT_APPROVABILITY_MARKDOWN,
+    ApprovabilityCenterStore,
+    LazyApprovabilityStoreHolder,
+    build_approvability_router,
+    validate_approvability_markdown,
+)
 from api.v1.auth_routes import PlatformAuthRuntime, build_auth_router
 from api.v1.events import (
     PlatformEvent,
@@ -43,7 +50,10 @@ from api.v1.workspace_routes import (
 
 __all__ = [
     "ALL_TRIAGE_BUCKETS",
+    "DEFAULT_APPROVABILITY_MARKDOWN",
+    "ApprovabilityCenterStore",
     "BulkRepoSettingsPatch",
+    "LazyApprovabilityStoreHolder",
     "LazyGovernanceStoreHolder",
     "LazyInboxStoreHolder",
     "LazyInspectorStoreHolder",
@@ -61,6 +71,7 @@ __all__ = [
     "UpsertInboxPrRequest",
     "UpsertInspectorReportRequest",
     "WorkspaceConnectionsStore",
+    "build_approvability_router",
     "build_auth_router",
     "build_events_router",
     "build_inbox_router",
@@ -69,4 +80,5 @@ __all__ = [
     "build_repo_settings_router",
     "build_workspace_router",
     "classify_triage_bucket",
+    "validate_approvability_markdown",
 ]
