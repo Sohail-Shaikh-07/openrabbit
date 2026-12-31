@@ -87,11 +87,17 @@ jobs:
       - name: TypeScript typecheck
         run: npm run typecheck
 
-      - name: Vitest unit & component tests
-        run: npm test
+      - name: Vitest unit & component coverage
+        run: npm run test:coverage
 
       - name: Vite production bundle build
         run: npm run build
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Playwright E2E browser suite
+        run: npm run test:e2e
 
   docker:
     name: Docker image and compose
