@@ -1,6 +1,7 @@
 import { StatusDoraAnalyticsView } from "./components/analytics/StatusDoraAnalyticsView";
 import { ApprovabilityCenterView } from "./components/approvability/ApprovabilityCenterView";
 import { InboxWorkspace } from "./components/inbox/InboxWorkspace";
+import { LearningsGraphExplorerView } from "./components/learnings/LearningsGraphExplorerView";
 import { SecurityQualityDashboardView } from "./components/security/SecurityQualityDashboardView";
 import { MultiRepoSettingsView } from "./components/settings/MultiRepoSettingsView";
 import { PersonalSettingsView } from "./components/settings/PersonalSettingsView";
@@ -26,6 +27,9 @@ function renderPlatformSection(section: NavSectionId) {
   }
   if (section === "status") {
     return <StatusDoraAnalyticsView />;
+  }
+  if (section === "learnings") {
+    return <LearningsGraphExplorerView />;
   }
   if (section === "personal") {
     return <PersonalSettingsView />;
