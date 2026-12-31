@@ -1,3 +1,4 @@
+import { ApprovabilityCenterView } from "./components/approvability/ApprovabilityCenterView";
 import { InboxWorkspace } from "./components/inbox/InboxWorkspace";
 import { MultiRepoSettingsView } from "./components/settings/MultiRepoSettingsView";
 import { PersonalSettingsView } from "./components/settings/PersonalSettingsView";
@@ -14,6 +15,9 @@ function renderPlatformSection(section: NavSectionId) {
   }
   if (section === "code-review") {
     return <MultiRepoSettingsView />;
+  }
+  if (section === "approvability") {
+    return <ApprovabilityCenterView />;
   }
   if (section === "personal") {
     return <PersonalSettingsView />;

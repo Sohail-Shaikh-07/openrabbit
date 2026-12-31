@@ -29,6 +29,11 @@ from api.dispatch import (
     WebhookEventDispatcher,
     WebhookPayloadError,
 )
+from api.v1.approvability_routes import (
+    ApprovabilityCenterStore,
+    LazyApprovabilityStoreHolder,
+    build_approvability_router,
+)
 from api.v1.auth_routes import PlatformAuthRuntime, build_auth_router
 from api.v1.events import PlatformEventBus, build_events_router
 from api.v1.inbox_routes import (
@@ -120,6 +125,7 @@ def create_app(
     workspace_store: WorkspaceConnectionsStore | None = None,
     inbox_store: PullRequestInboxStore | None = None,
     inspector_store: PrReviewInspectorStore | None = None,
+    approvability_store: ApprovabilityCenterStore | None = None,
 ) -> FastAPI:
     """Create an application bound to validated OpenRabbit settings."""
     app = FastAPI(
@@ -145,6 +151,7 @@ def create_app(
     workspace_holder = LazyWorkspaceStoreHolder(settings, store=workspace_store)
     inbox_holder = LazyInboxStoreHolder(settings, store=inbox_store)
     inspector_holder = LazyInspectorStoreHolder(settings, store=inspector_store)
+    approvability_holder = LazyApprovabilityStoreHolder(settings, store=approvability_store)
     app.state.auth_runtime = auth_runtime
     app.state.event_bus = bus
     app.state.governance_holder = gov_holder
@@ -152,6 +159,7 @@ def create_app(
     app.state.workspace_holder = workspace_holder
     app.state.inbox_holder = inbox_holder
     app.state.inspector_holder = inspector_holder
+    app.state.approvability_holder = approvability_holder
     app.include_router(build_auth_router(auth_runtime))
     app.include_router(build_events_router(auth_runtime, bus))
     app.include_router(build_repo_settings_router(auth_runtime, gov_holder, event_bus=bus))
@@ -166,6 +174,9 @@ def create_app(
     )
     app.include_router(build_inbox_router(auth_runtime, inbox_holder, event_bus=bus))
     app.include_router(build_inspector_router(auth_runtime, inspector_holder, event_bus=bus))
+    app.include_router(
+        build_approvability_router(auth_runtime, approvability_holder, event_bus=bus)
+    )
     state_store = manifest_state_store or ManifestStateStore()
     registration_lock = asyncio.Lock()
     expected_setup_token = (

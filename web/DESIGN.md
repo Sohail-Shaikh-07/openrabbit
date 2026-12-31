@@ -51,6 +51,7 @@
 | `UnifiedPrInboxView` | `src/components/inbox/UnifiedPrInboxView.tsx` | Unified multi-repo PR Inbox with Graphite-style Stacked PR Trees, 5 triage buckets, and queue filters |
 | `InboxWorkspace` | `src/components/inbox/InboxWorkspace.tsx` | `#inbox` route that swaps between the queue and the inspector |
 | `PrReviewInspectorView` | `src/components/inbox/PrReviewInspectorView.tsx` | Walkthrough, sequence diagram, ticket compliance, findings feedback, Check Runs, and Finishing Touches for one PR |
+| `ApprovabilityCenterView` | `src/components/approvability/ApprovabilityCenterView.tsx` | `.openrabbit/approvability.md` policy editor/validator, Preview Mode simulator, and verdict audit ledger |
 | `MultiRepoSettingsView` | `src/components/settings/MultiRepoSettingsView.tsx` | Multi-repo selection rail, `Mixed` governance resolution, and Central Policy Repo inheritance |
 | `PersonalSettingsView` | `src/components/settings/PersonalSettingsView.tsx` | Author overrides, PR HTML summary markers, Personal Outbound MCP, Connected Apps, and Active Sessions |
 | `WorkspaceConnectionsView` | `src/components/settings/WorkspaceConnectionsView.tsx` | Workspace profile, GitHub App status, Model Providers, Shared MCP, Digests, API keys, and RBAC |
