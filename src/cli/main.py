@@ -18,6 +18,14 @@ from rich.console import Console
 
 from cli import exit_codes
 from cli import logging as orlog
+from cli.commands.agent_handoff import (
+    AgentGateMode,
+    AgentMinSeverity,
+    build_agent_handoff_report,
+    render_agent_handoff_json,
+    render_agent_handoff_prompt,
+    should_fail_agent_gate,
+)
 from cli.commands.ask import (
     render_answer,
     render_answer_json,
@@ -456,6 +464,24 @@ def review(
         case_sensitive=False,
         help="Output format: text or json.",
     ),
+    agent: bool = typer.Option(
+        False,
+        "--agent",
+        "--prompt-only",
+        help="Emit a token-efficient coding-agent repair brief (or structured handoff JSON with --format json) for automated generate-review-fix loops.",
+    ),
+    fail_on: AgentGateMode = typer.Option(
+        AgentGateMode.NONE,
+        "--fail-on",
+        case_sensitive=False,
+        help="Exit with code 4 when blocking issues exist: none, quality-gate, or findings.",
+    ),
+    min_severity: AgentMinSeverity | None = typer.Option(
+        None,
+        "--min-severity",
+        case_sensitive=False,
+        help="Minimum finding severity to include in --agent handoff tasks (low, medium, high, critical).",
+    ),
 ) -> None:
     """Run a pull request review (--pr N) or local pre-PR review (--local, --staged, --branch)."""
     target_count = int(pr is not None) + int(local) + int(staged) + int(branch is not None)
@@ -473,12 +499,13 @@ def review(
     workspace = workspace.resolve()
     if pr is not None:
         settings = cast(Settings, _load_settings_or_exit(workspace))
+        effective_dry_run = True if agent else dry_run
         try:
             summary = run_review_blocking(
                 settings,
                 number=pr,
                 repo=repo,
-                dry_run=dry_run,
+                dry_run=effective_dry_run,
                 mode=mode,
             )
         except ValueError as exc:
@@ -510,10 +537,28 @@ def review(
             _err.print(f"[red]{exc}[/red]")
             raise typer.Exit(code=exit_codes.USER_ERROR) from None
 
-    if output_format is TextJsonOutputFormat.JSON:
+    handoff_report = (
+        build_agent_handoff_report(
+            summary,
+            min_severity=min_severity,
+            fail_on=fail_on,
+        )
+        if (agent or fail_on is not AgentGateMode.NONE)
+        else None
+    )
+
+    if agent and handoff_report is not None:
+        if output_format is TextJsonOutputFormat.JSON:
+            render_agent_handoff_json(handoff_report, sys.stdout)
+        else:
+            render_agent_handoff_prompt(handoff_report, sys.stdout)
+    elif output_format is TextJsonOutputFormat.JSON:
         render_review_json(summary, sys.stdout)
     else:
         render_summary(summary, sys.stdout)
+
+    if handoff_report is not None and should_fail_agent_gate(handoff_report, fail_on=fail_on):
+        raise typer.Exit(code=exit_codes.FINDINGS_DETECTED)
 
 
 @app.command()
