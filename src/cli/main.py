@@ -75,7 +75,13 @@ from cli.commands.memory import (
 )
 from cli.commands.model_health import run_model_health_check_blocking
 from cli.commands.output import OutputFormat, TextJsonOutputFormat
-from cli.commands.review import ReviewMode, render_summary, run_review_blocking
+from cli.commands.review import (
+    ReviewMode,
+    render_review_json,
+    render_summary,
+    run_local_review_blocking,
+    run_review_blocking,
+)
 from cli.commands.server import ServerError, run_server
 from cli.commands.similar_issues import (
     render_similar_issues,
@@ -84,7 +90,7 @@ from cli.commands.similar_issues import (
 )
 from cli.commands.start import StartError, run_start_blocking
 from configs import ConfigNotFoundError, Settings, load_settings
-from github_ import GitHubAPIError, GitHubAuthError
+from github_ import GitHubAPIError, GitHubAuthError, LocalDiffError, LocalDiffMode
 
 try:
     __version__ = version("openrabbit")
@@ -387,14 +393,45 @@ def connector_health(
         raise typer.Exit(code=exit_codes.USER_ERROR)
 
 
+def _load_settings_or_default_local(workspace: Path) -> Settings:
+    """Load workspace settings or synthesize zero-config local defaults."""
+    try:
+        return load_settings(workspace)
+    except ConfigNotFoundError:
+        fallback = Settings()
+        fallback._workspace_root = workspace
+        fallback.memory.enabled = False
+        return fallback
+
+
 @app.command()
 def review(
-    pr: int = typer.Option(..., "--pr", help="Pull request number to review."),
+    pr: int | None = typer.Option(None, "--pr", help="Pull request number to review."),
+    local: bool = typer.Option(
+        False,
+        "--local",
+        help="Review uncommitted working-tree and staged changes locally before opening a PR.",
+    ),
+    staged: bool = typer.Option(
+        False,
+        "--staged",
+        help="Review staged Git index changes locally before committing.",
+    ),
+    branch: str | None = typer.Option(
+        None,
+        "--branch",
+        help="Review committed changes on the current branch against a base ref (for example main).",
+    ),
+    include_untracked: bool = typer.Option(
+        True,
+        "--include-untracked/--no-include-untracked",
+        help="Include untracked non-ignored files when running --local.",
+    ),
     workspace: Path = typer.Option(
         Path("."),
         "--workspace",
         "-w",
-        help="Path to the repo that contains .openrabbit/.",
+        help="Path to the repo that contains .openrabbit/ or the local Git worktree.",
     ),
     repo: str | None = typer.Option(
         None,
@@ -413,30 +450,70 @@ def review(
         case_sensitive=False,
         help="Review publish mode: incremental posts only new findings; full reposts all findings.",
     ),
+    output_format: TextJsonOutputFormat = typer.Option(
+        TextJsonOutputFormat.TEXT,
+        "--format",
+        case_sensitive=False,
+        help="Output format: text or json.",
+    ),
 ) -> None:
-    """Run a one-off review of a pull request and publish findings unless dry-run."""
-    workspace = workspace.resolve()
-    settings = _load_settings_or_exit(workspace)
-    try:
-        summary = run_review_blocking(
-            settings,  # type: ignore[arg-type]
-            number=pr,
-            repo=repo,
-            dry_run=dry_run,
-            mode=mode,
+    """Run a pull request review (--pr N) or local pre-PR review (--local, --staged, --branch)."""
+    target_count = int(pr is not None) + int(local) + int(staged) + int(branch is not None)
+    if target_count == 0:
+        _err.print(
+            "[red]Specify a review target: --pr <number>, --local, --staged, or --branch <base>.[/red]"
         )
-    except ValueError as exc:
-        _err.print(f"[red]{exc}[/red]")
-        raise typer.Exit(code=exit_codes.USER_ERROR) from None
-    except StartError as exc:
-        _err.print(f"[red]{exc}[/red]")
-        raise typer.Exit(code=exit_codes.USER_ERROR) from None
-    except (GitHubAuthError, GitHubAPIError) as exc:
-        _err.print(f"[red]{exc}[/red]")
-        raise typer.Exit(code=exit_codes.USER_ERROR) from None
-    import sys
+        raise typer.Exit(code=exit_codes.USER_ERROR)
+    if target_count > 1:
+        _err.print(
+            "[red]Choose only one review target among --pr, --local, --staged, and --branch.[/red]"
+        )
+        raise typer.Exit(code=exit_codes.USER_ERROR)
 
-    render_summary(summary, sys.stdout)
+    workspace = workspace.resolve()
+    if pr is not None:
+        settings = cast(Settings, _load_settings_or_exit(workspace))
+        try:
+            summary = run_review_blocking(
+                settings,
+                number=pr,
+                repo=repo,
+                dry_run=dry_run,
+                mode=mode,
+            )
+        except ValueError as exc:
+            _err.print(f"[red]{exc}[/red]")
+            raise typer.Exit(code=exit_codes.USER_ERROR) from None
+        except StartError as exc:
+            _err.print(f"[red]{exc}[/red]")
+            raise typer.Exit(code=exit_codes.USER_ERROR) from None
+        except (GitHubAuthError, GitHubAPIError) as exc:
+            _err.print(f"[red]{exc}[/red]")
+            raise typer.Exit(code=exit_codes.USER_ERROR) from None
+    else:
+        settings = _load_settings_or_default_local(workspace)
+        local_mode = (
+            LocalDiffMode.LOCAL
+            if local
+            else (LocalDiffMode.STAGED if staged else LocalDiffMode.BRANCH)
+        )
+        try:
+            summary = run_local_review_blocking(
+                settings,
+                local_mode=local_mode,
+                base_ref=branch,
+                repo=repo,
+                workspace=workspace,
+                include_untracked=include_untracked,
+            )
+        except (ValueError, LocalDiffError) as exc:
+            _err.print(f"[red]{exc}[/red]")
+            raise typer.Exit(code=exit_codes.USER_ERROR) from None
+
+    if output_format is TextJsonOutputFormat.JSON:
+        render_review_json(summary, sys.stdout)
+    else:
+        render_summary(summary, sys.stdout)
 
 
 @app.command()

@@ -4,6 +4,8 @@ All notable changes to OpenRabbit are documented in this file.
 
 ## Unreleased
 
+- Added Pre-PR Local CLI review modes (`openrabbit review --local`, `--staged`, `--branch <base>`, `--include-untracked/--no-include-untracked`, and `--format text|json`) powered by `github_.local_diff` (`collect_local_git_payload`, `parse_unified_git_diff`, `LocalSourceLoader`, `validate_local_git_ref`) and `cli.commands.review.run_local_review` with zero GitHub token/network dependency, ref-injection protection, offline AST instruction evaluation, and `A`-`F` Quality Gate scorecard summaries (`OP-221`).
+
 ## v2.4.0 - 2026-12-31
 
 OpenRabbit v2.4.0 ships the Multi-Repo Web Platform, Governance UI, Engineering Intelligence Dashboards, and Single-Port Production Docker Profile: a complete React 19 + TypeScript + Tailwind CSS v4 web application (`web/`) and `/api/v1/*` backend covering GitHub OAuth 2.0 + PKCE (`S256`) and 4-tier RBAC (`owner`/`admin`/`reviewer`/`viewer`), scoped `or_live_...` API keys, live Server-Sent Events (`PlatformEventBus`), Multi-Repository Bulk Governance Settings with `Mixed` resolution, Personal Author Overrides, Workspace Connections, Unified Stacked PR Inbox, Deep PR Review Inspector, Approvability Center + Preview Mode simulator, Security & Quality Gate Scorecards + CycloneDX/SPDX SBOM + OWASP/CWE/SOC2 Compliance exports, Executive Status & 4-key DORA Analytics, Repository Learnings & `CodeGraph` Ripple Explorer, Playwright Chromium E2E + Vitest V8 coverage gates, and single-port `openrabbit server --ui` + multi-stage Docker serving.
