@@ -624,3 +624,36 @@ def test_v2_3_release_notes_document_release_scope() -> None:
     assert "openrabbit v2.3.0" in archive
     assert "dora" in archive
     assert "docs/release-v2.3.0.md" in plan
+
+
+def test_v2_4_release_notes_document_release_scope() -> None:
+    notes = (ROOT / "docs" / "release-v2.4.0.md").read_text(encoding="ascii").lower()
+    archive = (ROOT / "changelog" / "v2.4.0.txt").read_text(encoding="ascii").lower()
+    plan = (ROOT / "docs" / "release-v2.0-plan.md").read_text(encoding="ascii").lower()
+    readme = (ROOT / "README.md").read_text(encoding="ascii").lower()
+
+    for claim in (
+        "openrabbit v2.4.0 release notes",
+        "op-207",
+        "op-219",
+        "platformauthstore",
+        "platformeventbus",
+        "multirepogovernancestore",
+        "personalsettingsstore",
+        "workspaceconnectionsstore",
+        "pullrequestinboxstore",
+        "prreviewinspectorstore",
+        "approvabilitycenterstore",
+        "securitydashboardstore",
+        "analyticsdashboardstore",
+        "learningsgraphstore",
+        "mount_spa_static_ui",
+        "playwright",
+    ):
+        assert claim in notes
+
+    assert "openrabbit v2.4.0" in archive
+    assert "openrabbit server --ui" in archive
+    assert "docs/release-v2.4.0.md" in plan
+    assert "openrabbit server --ui" in readme
+    assert "docker compose --profile platform up -d" in readme

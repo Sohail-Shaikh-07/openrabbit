@@ -18,6 +18,7 @@ The core trade-off is privacy and ownership: source code is reviewed on your lap
 | Quality gates | Blocking `A`-`F` Quality Gates (`security`, `reliability`, `maintainability`, `duplication`, `overall`), OWASP Top 10 2021 / MITRE CWE / AICPA SOC2 compliance mapping, 12-language AST Code Health (`HLTH001`-`HLTH004`), PR Secret scanner (`SEC001`-`SEC013`), OSV.dev SCA + CycloneDX 1.5 / SPDX 2.3 SBOMs, GitHub Actions / Docker / K8s / Terraform IaC scanner (`IAC001`-`IAC010`), plus optional local Ruff, mypy, pytest, Bandit, Semgrep, ESLint, and npm test execution |
 | PR memory | Local SQLite review memory, emoji reaction (`+1`/`-1`) and thread-reply adaptive confidence learning (`AdaptiveFeedbackStore`), finding fingerprints, re-review status labels, sanitized GitHub PR conversation context |
 | Engineering analytics | Executive `Status` workstream areas, 7-category focus breakdown, `Release Ref Patterns` window summaries, 4-key DORA metrics (`elite`/`high`/`medium`/`low`), PR turnaround/review velocity, and scheduled Slack Block Kit / Discord Embed digests |
+| Web platform | React 19 + TypeScript + Tailwind CSS v4 control plane (`openrabbit server --ui`) with GitHub OAuth 2.0 + PKCE (`S256`) / local bootstrap operator auth, 4-tier RBAC, scoped `or_live_...` API keys, live SSE updates, Multi-Repo Bulk Governance Settings (`Mixed` state resolution), Personal & Workspace Settings, Unified Stacked PR Inbox, Deep PR Review Inspector, Approvability Center + Preview Mode simulator, Security Scorecards + SBOM + OWASP/CWE/SOC2 Compliance exports, Executive Status & DORA Analytics UI, and Repository Learnings + `CodeGraph` Ripple Explorer |
 | RAG | Repository scanner, chunker, embeddings, Qdrant vector store, indexing CLI, automatic review context loading, repository guideline detection, optional knowledge connector contracts, disabled-by-default connector health checks, connector context for model-facing commands, context precision diagnostics |
 | Fine-tuning | QLoRA training, dataset cleaning/formatting, evaluation, adapter packaging |
 | Benchmarks | Benchmark runner, scorer, profiler, and packaged v1.1 regression corpus |
@@ -653,10 +654,17 @@ Comment commands are only handled by the polling service or optional webhook ser
 
 ### `openrabbit server`
 
-Runs the optional FastAPI GitHub webhook server in the foreground when `webhook.enabled: true`, `repository.target`, `GITHUB_TOKEN`, and `GITHUB_WEBHOOK_SECRET` are configured.
+Runs the optional FastAPI GitHub webhook server in the foreground when `webhook.enabled: true`, `repository.target`, `GITHUB_TOKEN`, and `GITHUB_WEBHOOK_SECRET` are configured, and optionally serves the bundled Multi-Repo Web Platform SPA on the same port when `--ui` (or `OPENRABBIT_UI_DIST`) is passed.
 
 ```bash
-openrabbit server --workspace . --host 127.0.0.1 --port 8000
+openrabbit server --workspace . --host 127.0.0.1 --port 8000 --ui
+```
+
+To run the bundled multi-container production stack (OpenRabbit Web Platform + API + Qdrant, or with optional PostgreSQL):
+
+```bash
+docker compose --profile platform up -d
+docker compose --profile platform --profile postgres up -d
 ```
 
 See [docs/webhook-server-mode.md](docs/webhook-server-mode.md) for deployment architecture, reverse-proxy TLS configuration, delivery idempotency, troubleshooting, and when `openrabbit start` polling remains the better fit.
@@ -703,7 +711,8 @@ src/
   ranking/       Changed-line grounding, deduplication, scoring
   finetuning/    QLoRA training, evaluation, adapter packaging
   benchmarks/    Review quality benchmark runner, scorer, profiler
-  api/           FastAPI webhook server, shared dispatch, and delivery state
+  api/           FastAPI webhook server, /api/v1 Web Platform REST/SSE routes, and static SPA mount
+web/             React 19 + TypeScript + Vite + Tailwind CSS v4 Multi-Repo Web Platform
 tests/
 scripts/
   train.py        Run a QLoRA fine-tuning job
