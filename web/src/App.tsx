@@ -1,4 +1,4 @@
-import { UnifiedPrInboxView } from "./components/inbox/UnifiedPrInboxView";
+import { InboxWorkspace } from "./components/inbox/InboxWorkspace";
 import { MultiRepoSettingsView } from "./components/settings/MultiRepoSettingsView";
 import { PersonalSettingsView } from "./components/settings/PersonalSettingsView";
 import { WorkspaceConnectionsView } from "./components/settings/WorkspaceConnectionsView";
@@ -10,7 +10,7 @@ import type { NavSectionId } from "./types/platform";
 
 function renderPlatformSection(section: NavSectionId) {
   if (section === "inbox") {
-    return <UnifiedPrInboxView />;
+    return <InboxWorkspace />;
   }
   if (section === "code-review") {
     return <MultiRepoSettingsView />;

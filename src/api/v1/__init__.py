@@ -17,6 +17,12 @@ from api.v1.inbox_routes import (
     build_inbox_router,
     classify_triage_bucket,
 )
+from api.v1.inspector_routes import (
+    LazyInspectorStoreHolder,
+    PrReviewInspectorStore,
+    UpsertInspectorReportRequest,
+    build_inspector_router,
+)
 from api.v1.personal_settings_routes import (
     LazyPersonalSettingsHolder,
     PersonalPreferencesPatch,
@@ -40,6 +46,7 @@ __all__ = [
     "BulkRepoSettingsPatch",
     "LazyGovernanceStoreHolder",
     "LazyInboxStoreHolder",
+    "LazyInspectorStoreHolder",
     "LazyPersonalSettingsHolder",
     "LazyWorkspaceStoreHolder",
     "MultiRepoGovernanceStore",
@@ -48,13 +55,16 @@ __all__ = [
     "PlatformAuthRuntime",
     "PlatformEvent",
     "PlatformEventBus",
+    "PrReviewInspectorStore",
     "PullRequestInboxStore",
     "SubscriberLimitReachedError",
     "UpsertInboxPrRequest",
+    "UpsertInspectorReportRequest",
     "WorkspaceConnectionsStore",
     "build_auth_router",
     "build_events_router",
     "build_inbox_router",
+    "build_inspector_router",
     "build_personal_settings_router",
     "build_repo_settings_router",
     "build_workspace_router",
