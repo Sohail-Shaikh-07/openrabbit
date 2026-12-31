@@ -51,6 +51,11 @@ from api.v1.inspector_routes import (
     PrReviewInspectorStore,
     build_inspector_router,
 )
+from api.v1.learnings_routes import (
+    LazyLearningsStoreHolder,
+    LearningsGraphStore,
+    build_learnings_router,
+)
 from api.v1.personal_settings_routes import (
     LazyPersonalSettingsHolder,
     PersonalSettingsStore,
@@ -138,6 +143,7 @@ def create_app(
     approvability_store: ApprovabilityCenterStore | None = None,
     security_store: SecurityDashboardStore | None = None,
     analytics_store: AnalyticsDashboardStore | None = None,
+    learnings_store: LearningsGraphStore | None = None,
 ) -> FastAPI:
     """Create an application bound to validated OpenRabbit settings."""
     app = FastAPI(
@@ -166,6 +172,7 @@ def create_app(
     approvability_holder = LazyApprovabilityStoreHolder(settings, store=approvability_store)
     security_holder = LazySecurityStoreHolder(settings, store=security_store)
     analytics_holder = LazyAnalyticsStoreHolder(settings, store=analytics_store)
+    learnings_holder = LazyLearningsStoreHolder(settings, store=learnings_store)
     app.state.auth_runtime = auth_runtime
     app.state.event_bus = bus
     app.state.governance_holder = gov_holder
@@ -176,6 +183,7 @@ def create_app(
     app.state.approvability_holder = approvability_holder
     app.state.security_holder = security_holder
     app.state.analytics_holder = analytics_holder
+    app.state.learnings_holder = learnings_holder
     app.include_router(build_auth_router(auth_runtime))
     app.include_router(build_events_router(auth_runtime, bus))
     app.include_router(build_repo_settings_router(auth_runtime, gov_holder, event_bus=bus))
@@ -195,6 +203,7 @@ def create_app(
     )
     app.include_router(build_security_router(auth_runtime, security_holder, event_bus=bus))
     app.include_router(build_analytics_router(auth_runtime, analytics_holder, event_bus=bus))
+    app.include_router(build_learnings_router(auth_runtime, learnings_holder, event_bus=bus))
     state_store = manifest_state_store or ManifestStateStore()
     registration_lock = asyncio.Lock()
     expected_setup_token = (
