@@ -36,6 +36,11 @@ from api.v1.inbox_routes import (
     PullRequestInboxStore,
     build_inbox_router,
 )
+from api.v1.inspector_routes import (
+    LazyInspectorStoreHolder,
+    PrReviewInspectorStore,
+    build_inspector_router,
+)
 from api.v1.personal_settings_routes import (
     LazyPersonalSettingsHolder,
     PersonalSettingsStore,
@@ -114,6 +119,7 @@ def create_app(
     personal_store: PersonalSettingsStore | None = None,
     workspace_store: WorkspaceConnectionsStore | None = None,
     inbox_store: PullRequestInboxStore | None = None,
+    inspector_store: PrReviewInspectorStore | None = None,
 ) -> FastAPI:
     """Create an application bound to validated OpenRabbit settings."""
     app = FastAPI(
@@ -138,12 +144,14 @@ def create_app(
     personal_holder = LazyPersonalSettingsHolder(settings, store=personal_store)
     workspace_holder = LazyWorkspaceStoreHolder(settings, store=workspace_store)
     inbox_holder = LazyInboxStoreHolder(settings, store=inbox_store)
+    inspector_holder = LazyInspectorStoreHolder(settings, store=inspector_store)
     app.state.auth_runtime = auth_runtime
     app.state.event_bus = bus
     app.state.governance_holder = gov_holder
     app.state.personal_holder = personal_holder
     app.state.workspace_holder = workspace_holder
     app.state.inbox_holder = inbox_holder
+    app.state.inspector_holder = inspector_holder
     app.include_router(build_auth_router(auth_runtime))
     app.include_router(build_events_router(auth_runtime, bus))
     app.include_router(build_repo_settings_router(auth_runtime, gov_holder, event_bus=bus))
@@ -157,6 +165,7 @@ def create_app(
         )
     )
     app.include_router(build_inbox_router(auth_runtime, inbox_holder, event_bus=bus))
+    app.include_router(build_inspector_router(auth_runtime, inspector_holder, event_bus=bus))
     state_store = manifest_state_store or ManifestStateStore()
     registration_lock = asyncio.Lock()
     expected_setup_token = (

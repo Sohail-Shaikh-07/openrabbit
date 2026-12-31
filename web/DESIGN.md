@@ -49,6 +49,8 @@
 | `LoginGate` | `src/components/shell/LoginGate.tsx` | GitHub OAuth 2.0 + PKCE and Bootstrap Operator sign-in |
 | `AppShell` | `src/components/shell/AppShell.tsx` | Collapsible navigation rail, top bar, live SSE drawer, and route viewport |
 | `UnifiedPrInboxView` | `src/components/inbox/UnifiedPrInboxView.tsx` | Unified multi-repo PR Inbox with Graphite-style Stacked PR Trees, 5 triage buckets, and queue filters |
+| `InboxWorkspace` | `src/components/inbox/InboxWorkspace.tsx` | `#inbox` route that swaps between the queue and the inspector |
+| `PrReviewInspectorView` | `src/components/inbox/PrReviewInspectorView.tsx` | Walkthrough, sequence diagram, ticket compliance, findings feedback, Check Runs, and Finishing Touches for one PR |
 | `MultiRepoSettingsView` | `src/components/settings/MultiRepoSettingsView.tsx` | Multi-repo selection rail, `Mixed` governance resolution, and Central Policy Repo inheritance |
 | `PersonalSettingsView` | `src/components/settings/PersonalSettingsView.tsx` | Author overrides, PR HTML summary markers, Personal Outbound MCP, Connected Apps, and Active Sessions |
 | `WorkspaceConnectionsView` | `src/components/settings/WorkspaceConnectionsView.tsx` | Workspace profile, GitHub App status, Model Providers, Shared MCP, Digests, API keys, and RBAC |

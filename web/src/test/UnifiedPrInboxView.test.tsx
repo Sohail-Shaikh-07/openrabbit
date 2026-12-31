@@ -77,8 +77,11 @@ describe("UnifiedPrInboxView (OP-212)", () => {
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Inspect PR #403" }));
+    expect(screen.getByRole("button", { name: /Back to inbox/i })).toBeInTheDocument();
     expect(
-      screen.getByText("Selected: Sohail-Shaikh-07/openrabbit#403"),
+      screen.getByRole("heading", {
+        name: "feat(web): wire Multi-Repo Mixed toggle UI slice",
+      }),
     ).toBeInTheDocument();
   });
 });
