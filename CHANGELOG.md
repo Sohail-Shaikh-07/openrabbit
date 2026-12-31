@@ -4,6 +4,7 @@ All notable changes to OpenRabbit are documented in this file.
 
 ## Unreleased
 
+- Added CLI `--agent` (`--prompt-only`) coding-agent handoff mode, `--min-severity`, and `--fail-on none|quality-gate|findings` (`exit_codes.FINDINGS_DETECTED = 4`) to `openrabbit review` (`cli.commands.agent_handoff.AgentHandoffReport`, `build_agent_handoff_report`, `render_agent_handoff_prompt`, `render_agent_handoff_json`, `should_fail_agent_gate`) emitting secret-redacted repair tasks, failed Quality Gate conditions, failing local tool diagnostics, and deterministic verification loop commands for automated generate -> review -> fix agent workflows (`OP-222`).
 - Added Pre-PR Local CLI review modes (`openrabbit review --local`, `--staged`, `--branch <base>`, `--include-untracked/--no-include-untracked`, and `--format text|json`) powered by `github_.local_diff` (`collect_local_git_payload`, `parse_unified_git_diff`, `LocalSourceLoader`, `validate_local_git_ref`) and `cli.commands.review.run_local_review` with zero GitHub token/network dependency, ref-injection protection, offline AST instruction evaluation, and `A`-`F` Quality Gate scorecard summaries (`OP-221`).
 
 ## v2.4.0 - 2026-12-31
