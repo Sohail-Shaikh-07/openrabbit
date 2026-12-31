@@ -42,6 +42,12 @@ from api.v1.repo_settings_routes import (
     MultiRepoGovernanceStore,
     build_repo_settings_router,
 )
+from api.v1.security_routes import (
+    LazySecurityStoreHolder,
+    SecurityDashboardStore,
+    UpsertSecurityPostureRequest,
+    build_security_router,
+)
 from api.v1.workspace_routes import (
     LazyWorkspaceStoreHolder,
     WorkspaceConnectionsStore,
@@ -58,6 +64,7 @@ __all__ = [
     "LazyInboxStoreHolder",
     "LazyInspectorStoreHolder",
     "LazyPersonalSettingsHolder",
+    "LazySecurityStoreHolder",
     "LazyWorkspaceStoreHolder",
     "MultiRepoGovernanceStore",
     "PersonalPreferencesPatch",
@@ -67,9 +74,11 @@ __all__ = [
     "PlatformEventBus",
     "PrReviewInspectorStore",
     "PullRequestInboxStore",
+    "SecurityDashboardStore",
     "SubscriberLimitReachedError",
     "UpsertInboxPrRequest",
     "UpsertInspectorReportRequest",
+    "UpsertSecurityPostureRequest",
     "WorkspaceConnectionsStore",
     "build_approvability_router",
     "build_auth_router",
@@ -78,6 +87,7 @@ __all__ = [
     "build_inspector_router",
     "build_personal_settings_router",
     "build_repo_settings_router",
+    "build_security_router",
     "build_workspace_router",
     "classify_triage_bucket",
     "validate_approvability_markdown",
