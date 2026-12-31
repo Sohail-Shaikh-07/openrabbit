@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from api.v1.analytics_routes import (
+    AnalyticsDashboardStore,
+    LazyAnalyticsStoreHolder,
+    UpsertRepositoryAnalyticsRequest,
+    build_analytics_router,
+)
 from api.v1.approvability_routes import (
     DEFAULT_APPROVABILITY_MARKDOWN,
     ApprovabilityCenterStore,
@@ -57,8 +63,10 @@ from api.v1.workspace_routes import (
 __all__ = [
     "ALL_TRIAGE_BUCKETS",
     "DEFAULT_APPROVABILITY_MARKDOWN",
+    "AnalyticsDashboardStore",
     "ApprovabilityCenterStore",
     "BulkRepoSettingsPatch",
+    "LazyAnalyticsStoreHolder",
     "LazyApprovabilityStoreHolder",
     "LazyGovernanceStoreHolder",
     "LazyInboxStoreHolder",
@@ -78,8 +86,10 @@ __all__ = [
     "SubscriberLimitReachedError",
     "UpsertInboxPrRequest",
     "UpsertInspectorReportRequest",
+    "UpsertRepositoryAnalyticsRequest",
     "UpsertSecurityPostureRequest",
     "WorkspaceConnectionsStore",
+    "build_analytics_router",
     "build_approvability_router",
     "build_auth_router",
     "build_events_router",

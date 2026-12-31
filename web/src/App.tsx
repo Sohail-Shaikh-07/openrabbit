@@ -1,3 +1,4 @@
+import { StatusDoraAnalyticsView } from "./components/analytics/StatusDoraAnalyticsView";
 import { ApprovabilityCenterView } from "./components/approvability/ApprovabilityCenterView";
 import { InboxWorkspace } from "./components/inbox/InboxWorkspace";
 import { SecurityQualityDashboardView } from "./components/security/SecurityQualityDashboardView";
@@ -22,6 +23,9 @@ function renderPlatformSection(section: NavSectionId) {
   }
   if (section === "security") {
     return <SecurityQualityDashboardView />;
+  }
+  if (section === "status") {
+    return <StatusDoraAnalyticsView />;
   }
   if (section === "personal") {
     return <PersonalSettingsView />;
