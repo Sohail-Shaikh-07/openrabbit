@@ -63,6 +63,12 @@ from api.server import (
     WebhookAcceptedResponse,
     create_app,
 )
+from api.ui_static import (
+    OPENRABBIT_UI_DIST_ENV,
+    RESERVED_BACKEND_PREFIXES,
+    mount_spa_static_ui,
+    resolve_ui_dist_dir,
+)
 from api.v1 import (
     ALL_TRIAGE_BUCKETS,
     DEFAULT_APPROVABILITY_MARKDOWN,
@@ -124,6 +130,8 @@ __all__ = [
     "GITHUB_APP_STATUS_PATH",
     "GITHUB_WEBHOOK_PATH",
     "HEALTH_PATH",
+    "OPENRABBIT_UI_DIST_ENV",
+    "RESERVED_BACKEND_PREFIXES",
     "ROLE_ALLOWED_SCOPES",
     "ROLE_RANK",
     "SESSION_COOKIE_NAME",
@@ -206,6 +214,8 @@ __all__ = [
     "delivery_state_path",
     "map_webhook_event",
     "mask_client_ip",
+    "mount_spa_static_ui",
+    "resolve_ui_dist_dir",
     "sanitize_relative_redirect",
     "validate_approvability_markdown",
 ]

@@ -10,6 +10,7 @@ import json
 import logging
 import os
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from typing import Any, Literal
 
 import httpx
@@ -29,6 +30,7 @@ from api.dispatch import (
     WebhookEventDispatcher,
     WebhookPayloadError,
 )
+from api.ui_static import mount_spa_static_ui, resolve_ui_dist_dir
 from api.v1.analytics_routes import (
     AnalyticsDashboardStore,
     LazyAnalyticsStoreHolder,
@@ -144,6 +146,8 @@ def create_app(
     security_store: SecurityDashboardStore | None = None,
     analytics_store: AnalyticsDashboardStore | None = None,
     learnings_store: LearningsGraphStore | None = None,
+    serve_ui: bool = False,
+    ui_dist_dir: Path | str | None = None,
 ) -> FastAPI:
     """Create an application bound to validated OpenRabbit settings."""
     app = FastAPI(
@@ -505,6 +509,22 @@ def create_app(
             dispatched=True,
             reason=(delivery_claim.reason if delivery_claim else dispatch_plan.reason),
         )
+
+    mounted_ui_dir: Path | None = None
+    if ui_dist_dir is not None:
+        mounted_ui_dir = mount_spa_static_ui(app, ui_dist_dir)
+    elif serve_ui:
+        resolved_ui = resolve_ui_dist_dir(
+            settings.resolved_workspace_root(),
+            env=auth_env,
+        )
+        if resolved_ui is None:
+            raise FileNotFoundError(
+                "Compiled Web Platform dist/ directory not found; run 'npm --prefix web run build' "
+                "or set OPENRABBIT_UI_DIST."
+            )
+        mounted_ui_dir = mount_spa_static_ui(app, resolved_ui)
+    app.state.ui_dist_dir = mounted_ui_dir
 
     return app
 

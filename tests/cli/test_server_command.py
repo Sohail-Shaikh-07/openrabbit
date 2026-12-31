@@ -167,3 +167,46 @@ def test_server_cli_reports_safe_startup_error(monkeypatch: pytest.MonkeyPatch) 
 
     assert result.exit_code == 1
     assert "webhook mode is disabled" in result.output
+
+
+def test_run_server_ui_mode_serves_spa_without_requiring_webhook_secret(
+    tmp_path: Path,
+) -> None:
+    dist = tmp_path / "web" / "dist"
+    dist.mkdir(parents=True)
+    (dist / "index.html").write_text("<html><body>Bundled UI</body></html>", encoding="utf-8")
+    settings = _settings(enabled=False)
+    settings._workspace_root = tmp_path
+
+    with patch("cli.commands.server.uvicorn.run") as uvicorn_run:
+        run_server(settings, host="127.0.0.1", port=8020, serve_ui=True, ui_dist=dist)
+
+    uvicorn_run.assert_called_once()
+    mounted_app = uvicorn_run.call_args.args[0]
+    client = TestClient(mounted_app)
+    assert client.get("/").status_code == 200
+    assert "Bundled UI" in client.get("/").text
+    assert client.get(HEALTH_PATH).status_code == 200
+
+
+def test_server_cli_passes_ui_flags_when_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    settings = _settings(enabled=False)
+    monkeypatch.setattr("cli.main._load_settings_or_exit", lambda workspace: settings)
+
+    with patch("cli.main.run_server") as server_run:
+        result = _RUNNER.invoke(
+            app,
+            ["server", "--ui", "--ui-dist", str(tmp_path), "--port", "8090"],
+        )
+
+    assert result.exit_code == 0
+    server_run.assert_called_once_with(
+        settings,
+        host="127.0.0.1",
+        port=8090,
+        serve_ui=True,
+        ui_dist=tmp_path,
+    )

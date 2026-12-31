@@ -113,7 +113,9 @@ jobs:
         run: cp .env.example .env
 
       - name: Validate docker-compose.yml
-        run: docker compose -f docker-compose.yml config > /dev/null
+        run: |
+          docker compose -f docker-compose.yml config > /dev/null
+          docker compose --profile platform -f docker-compose.yml config > /dev/null
 
       - name: Build OpenRabbit image
         uses: docker/build-push-action@v6
@@ -126,7 +128,8 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Smoke test the image
+      - name: Smoke test the image and bundled Web Platform UI
         run: |
           docker run --rm openrabbit:ci --version
-          docker run --rm openrabbit:ci --help
+          docker run --rm openrabbit:ci server --help
+          docker run --rm --entrypoint python openrabbit:ci -c "from pathlib import Path; assert Path('/opt/openrabbit/web-dist/index.html').is_file()"

@@ -237,13 +237,32 @@ def server(
         "--port",
         min=1,
         max=65_535,
-        help="TCP port for the webhook server.",
+        help="TCP port for the webhook and Web Platform server.",
+    ),
+    ui: bool = typer.Option(
+        False,
+        "--ui",
+        help="Serve the bundled OpenRabbit Web Platform SPA and /api/v1 routes on one port.",
+    ),
+    ui_dist: Path | None = typer.Option(
+        None,
+        "--ui-dist",
+        help="Optional path to a compiled Web Platform dist/ directory.",
     ),
 ) -> None:
-    """Run the optional GitHub webhook server in the foreground."""
+    """Run the optional GitHub webhook and Web Platform server in the foreground."""
     settings = cast(Settings, _load_settings_or_exit(workspace.resolve()))
     try:
-        run_server(settings, host=host, port=port)
+        if ui or ui_dist is not None:
+            run_server(
+                settings,
+                host=host,
+                port=port,
+                serve_ui=True,
+                ui_dist=ui_dist,
+            )
+        else:
+            run_server(settings, host=host, port=port)
     except ServerError as exc:
         _err.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=exit_codes.USER_ERROR) from None

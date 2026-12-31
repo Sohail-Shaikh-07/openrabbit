@@ -1,8 +1,9 @@
-"""Runtime entrypoint for optional FastAPI webhook server mode."""
+"""Runtime entrypoint for optional FastAPI webhook and Web Platform server mode."""
 
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import uvicorn
 
@@ -12,6 +13,7 @@ from api import (
     WebhookEventDispatcher,
     create_app,
     delivery_state_path,
+    resolve_ui_dist_dir,
 )
 from cli.commands.start import (
     build_workspace_approvability_thread_handler,
@@ -24,20 +26,50 @@ from github_ import GitHubAuthError, GitHubClient, RepositoryHandle
 
 
 class ServerError(RuntimeError):
-    """Raised when webhook server mode cannot start safely."""
+    """Raised when webhook or Web Platform server mode cannot start safely."""
 
 
-def run_server(settings: Settings, *, host: str, port: int) -> None:
+def run_server(
+    settings: Settings,
+    *,
+    host: str,
+    port: int,
+    serve_ui: bool = False,
+    ui_dist: Path | None = None,
+) -> None:
     """Validate server mode and run Uvicorn in the foreground."""
     normalized_host = host.strip()
     if not normalized_host:
         raise ServerError("server host must not be empty")
     if not 1 <= port <= 65_535:
         raise ServerError("server port must be between 1 and 65535")
+
+    workspace = settings.resolved_workspace_root()
+    resolved_ui_dir: Path | None = None
+    if serve_ui or ui_dist is not None:
+        resolved_ui_dir = resolve_ui_dist_dir(workspace, ui_dist)
+        if resolved_ui_dir is None:
+            raise ServerError(
+                "compiled Web Platform bundle not found; run 'npm --prefix web run build' "
+                "or pass --ui-dist"
+            )
+
     if not settings.webhook.enabled:
-        raise ServerError(
-            "webhook mode is disabled; set webhook.enabled to true before starting the server"
+        if resolved_ui_dir is None:
+            raise ServerError(
+                "webhook mode is disabled; set webhook.enabled to true before starting the server"
+            )
+        uvicorn.run(
+            create_app(
+                settings,
+                serve_ui=True,
+                ui_dist_dir=resolved_ui_dir,
+            ),
+            host=normalized_host,
+            port=port,
         )
+        return
+
     webhook_secret = settings.resolved_webhook_secret()
     if not webhook_secret:
         raise ServerError(
@@ -52,7 +84,6 @@ def run_server(settings: Settings, *, host: str, port: int) -> None:
     except GitHubAuthError as exc:
         raise ServerError(str(exc)) from exc
     try:
-        workspace = settings.resolved_workspace_root()
         handle = RepositoryHandle.from_full_name(target_repository, client)
         handler = build_workspace_review_handler(
             settings,
@@ -91,6 +122,8 @@ def run_server(settings: Settings, *, host: str, port: int) -> None:
                 webhook_secret=webhook_secret,
                 dispatcher=dispatcher,
                 delivery_store=delivery_store,
+                serve_ui=resolved_ui_dir is not None,
+                ui_dist_dir=resolved_ui_dir,
             ),
             host=normalized_host,
             port=port,
