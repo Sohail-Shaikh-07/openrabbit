@@ -1,5 +1,6 @@
 import { ApprovabilityCenterView } from "./components/approvability/ApprovabilityCenterView";
 import { InboxWorkspace } from "./components/inbox/InboxWorkspace";
+import { SecurityQualityDashboardView } from "./components/security/SecurityQualityDashboardView";
 import { MultiRepoSettingsView } from "./components/settings/MultiRepoSettingsView";
 import { PersonalSettingsView } from "./components/settings/PersonalSettingsView";
 import { WorkspaceConnectionsView } from "./components/settings/WorkspaceConnectionsView";
@@ -18,6 +19,9 @@ function renderPlatformSection(section: NavSectionId) {
   }
   if (section === "approvability") {
     return <ApprovabilityCenterView />;
+  }
+  if (section === "security") {
+    return <SecurityQualityDashboardView />;
   }
   if (section === "personal") {
     return <PersonalSettingsView />;
