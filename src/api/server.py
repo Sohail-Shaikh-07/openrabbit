@@ -30,6 +30,7 @@ from api.dispatch import (
     WebhookEventDispatcher,
     WebhookPayloadError,
 )
+from api.mcp_routes import build_mcp_router
 from api.ui_static import mount_spa_static_ui, resolve_ui_dist_dir
 from api.v1.analytics_routes import (
     AnalyticsDashboardStore,
@@ -91,6 +92,7 @@ from github_ import (
     render_manifest_registration_page,
     verify_github_webhook_signature,
 )
+from mcp_server.protocol import LocalReviewCallable, OpenRabbitMcpDispatcher
 
 HEALTH_PATH = "/health"
 GITHUB_WEBHOOK_PATH = "/webhooks/github"
@@ -146,6 +148,7 @@ def create_app(
     security_store: SecurityDashboardStore | None = None,
     analytics_store: AnalyticsDashboardStore | None = None,
     learnings_store: LearningsGraphStore | None = None,
+    mcp_local_review_runner: LocalReviewCallable | None = None,
     serve_ui: bool = False,
     ui_dist_dir: Path | str | None = None,
 ) -> FastAPI:
@@ -208,6 +211,17 @@ def create_app(
     app.include_router(build_security_router(auth_runtime, security_holder, event_bus=bus))
     app.include_router(build_analytics_router(auth_runtime, analytics_holder, event_bus=bus))
     app.include_router(build_learnings_router(auth_runtime, learnings_holder, event_bus=bus))
+    mcp_dispatcher = OpenRabbitMcpDispatcher(
+        settings,
+        inspector_holder=inspector_holder,
+        security_holder=security_holder,
+        analytics_holder=analytics_holder,
+        learnings_holder=learnings_holder,
+        local_review_runner=mcp_local_review_runner,
+        allow_custom_workspace=False,
+    )
+    app.state.mcp_dispatcher = mcp_dispatcher
+    app.include_router(build_mcp_router(auth_runtime, mcp_dispatcher))
     state_store = manifest_state_store or ManifestStateStore()
     registration_lock = asyncio.Lock()
     expected_setup_token = (
