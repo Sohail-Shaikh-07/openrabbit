@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "module": "commonjs",
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "outDir": "dist-test",
+    "rootDir": "src",
+    "sourceMap": true,
+    "strict": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "src/types.ts",
+    "src/runner.ts",
+    "src/diagnostics_core.ts",
+    "src/sidebar_core.ts",
+    "src/test/**/*.ts"
+  ],
+  "exclude": ["node_modules", "dist", "dist-test"]
+}

@@ -109,7 +109,7 @@ build-backend = "poetry.core.masonry.api"
 line-length = 100
 target-version = "py312"
 src = ["src", "tests"]
-exclude = ["dataset", "reference", "web"]
+exclude = ["dataset", "extensions", "reference", "web"]
 
 [tool.ruff.lint]
 select = [
@@ -128,12 +128,12 @@ ignore = ["E501"]  # line length handled by black
 "src/cli/**" = ["B008"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["agents", "analytics", "api", "benchmarks", "cli", "configs", "finetuning", "github_", "knowledge", "memory", "models", "quality", "rag", "ranking", "review_controls", "security_engine", "storage"]
+known-first-party = ["agents", "analytics", "api", "benchmarks", "cli", "configs", "finetuning", "github_", "knowledge", "mcp_server", "memory", "models", "quality", "rag", "ranking", "review_controls", "security_engine", "storage"]
 
 [tool.black]
 line-length = 100
 target-version = ["py312"]
-extend-exclude = "(dataset|reference|web)/"
+extend-exclude = "(dataset|extensions|reference|web)/"
 
 [tool.mypy]
 python_version = "3.12"

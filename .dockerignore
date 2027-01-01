@@ -15,6 +15,9 @@ web/dist
 web/coverage
 web/playwright-report
 web/test-results
+extensions/vscode/node_modules
+extensions/vscode/dist
+extensions/vscode/dist-test
 *.egg-info
 .env
 .env.*

@@ -1,0 +1,141 @@
+{
+  "name": "openrabbit-vscode",
+  "displayName": "OpenRabbit AI Code Reviewer",
+  "description": "Local-first AI code review, A-F Quality Gate scorecards, and inline security/correctness diagnostics for VS Code, Cursor, Windsurf, and Antigravity.",
+  "version": "2.5.0-alpha.1",
+  "publisher": "openrabbit",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sohail-Shaikh-07/openrabbit.git"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Linters",
+    "Testing",
+    "Machine Learning"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.test.json && node --test dist-test/test/extension.test.js"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "openrabbit-explorer",
+          "title": "OpenRabbit",
+          "icon": "media/openrabbit.svg"
+        }
+      ]
+    },
+    "views": {
+      "openrabbit-explorer": [
+        {
+          "id": "openrabbit.findingsView",
+          "name": "Quality Gate & Findings"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "openrabbit.reviewLocal",
+        "title": "OpenRabbit: Review Uncommitted Changes (--local)",
+        "icon": "$(Play)"
+      },
+      {
+        "command": "openrabbit.reviewStaged",
+        "title": "OpenRabbit: Review Staged Changes (--staged)"
+      },
+      {
+        "command": "openrabbit.reviewBranch",
+        "title": "OpenRabbit: Review Branch Against Base (--branch)"
+      },
+      {
+        "command": "openrabbit.fetchPrFindings",
+        "title": "OpenRabbit: Fetch Remote PR Review Findings"
+      },
+      {
+        "command": "openrabbit.clearFindings",
+        "title": "OpenRabbit: Clear Findings & Diagnostics",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "openrabbit.openFinding",
+        "title": "OpenRabbit: Go to Finding Location"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "openrabbit.reviewLocal",
+          "when": "view == openrabbit.findingsView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "openrabbit.clearFindings",
+          "when": "view == openrabbit.findingsView",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "OpenRabbit",
+      "properties": {
+        "openrabbit.cliPath": {
+          "type": "string",
+          "default": "openrabbit",
+          "description": "Executable path or command name for the local OpenRabbit CLI."
+        },
+        "openrabbit.defaultBaseBranch": {
+          "type": "string",
+          "default": "main",
+          "description": "Default Git base revision used when running branch diff reviews."
+        },
+        "openrabbit.minSeverity": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ],
+          "default": "low",
+          "description": "Minimum finding severity displayed in inline diagnostics and sidebar."
+        },
+        "openrabbit.includeUntracked": {
+          "type": "boolean",
+          "default": true,
+          "description": "Include untracked non-ignored files in --local working-tree reviews."
+        },
+        "openrabbit.reviewOnSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically trigger a local OpenRabbit review when workspace files are saved."
+        },
+        "openrabbit.serverUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Optional OpenRabbit Server URL (https://...) for fetching remote PR findings."
+        },
+        "openrabbit.apiKeyEnv": {
+          "type": "string",
+          "default": "OPENRABBIT_API_KEY",
+          "description": "Environment variable holding the scoped or_live_... API key for remote server queries."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/vscode": "^1.90.0",
+    "typescript": "^5.8.3"
+  }
+}

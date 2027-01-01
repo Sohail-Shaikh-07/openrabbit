@@ -99,6 +99,14 @@ jobs:
       - name: Playwright E2E browser suite
         run: npm run test:e2e
 
+      - name: VS Code Extension (install, typecheck, test, build)
+        working-directory: ../extensions/vscode
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
   docker:
     name: Docker image and compose
     runs-on: ubuntu-latest
