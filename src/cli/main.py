@@ -99,6 +99,7 @@ from cli.commands.similar_issues import (
 from cli.commands.start import StartError, run_start_blocking
 from configs import ConfigNotFoundError, Settings, load_settings
 from github_ import GitHubAPIError, GitHubAuthError, LocalDiffError, LocalDiffMode
+from mcp_server import run_mcp_stdio_blocking
 
 try:
     __version__ = version("openrabbit")
@@ -280,6 +281,22 @@ def server(
     except ServerError as exc:
         _err.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=exit_codes.USER_ERROR) from None
+
+
+@app.command("mcp-server")
+def mcp_server(
+    workspace: Path = typer.Option(
+        Path("."),
+        "--workspace",
+        "-w",
+        help="Path to the repository or workspace served by the local stdio MCP server.",
+    ),
+) -> None:
+    """Run OpenRabbit's inbound Model Context Protocol (MCP) server over stdio."""
+    orlog.configure(level=logging.WARNING)
+    resolved_workspace = workspace.resolve()
+    settings = _load_settings_or_default_local(resolved_workspace)
+    run_mcp_stdio_blocking(settings)
 
 
 @app.command()

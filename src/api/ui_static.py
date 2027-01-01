@@ -32,6 +32,7 @@ DEFAULT_DOCKER_UI_DIST = Path("/opt/openrabbit/web-dist")
 RESERVED_BACKEND_PREFIXES: frozenset[str] = frozenset(
     {
         "api",
+        "mcp",
         "webhooks",
         "health",
         "github-app",

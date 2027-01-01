@@ -27,6 +27,7 @@ packages = [
     { include = "finetuning", from = "src" },
     { include = "github_", from = "src" },
     { include = "knowledge", from = "src" },
+    { include = "mcp_server", from = "src" },
     { include = "memory", from = "src" },
     { include = "models", from = "src" },
     { include = "rag", from = "src" },
