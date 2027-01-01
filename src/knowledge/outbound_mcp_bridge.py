@@ -32,7 +32,6 @@ from knowledge.connectors import (
     sanitize_knowledge_text,
 )
 from knowledge.mcp_runtime import McpServerHealth, mcp_sdk_available
-from security_engine.secrets import redact_secrets_in_text
 
 OutboundMcpScope = Literal["workspace", "personal"]
 
@@ -40,6 +39,12 @@ MCP_OUTBOUND_PROTOCOL_VERSION = "2025-03-26"
 MCP_SESSION_HEADER = "Mcp-Session-Id"
 MAX_OUTBOUND_MCP_RESPONSE_BYTES = 262_144
 MAX_AUTO_READONLY_TOOLS = 3
+
+
+def _redact_secrets(text: str) -> str:
+    from security_engine.secrets import redact_secrets_in_text
+
+    return redact_secrets_in_text(text)
 
 
 @dataclass(frozen=True)
@@ -433,7 +438,7 @@ class StreamableHttpOutboundMcpConnector:
                     reason=f"{server.provider_label} timed out",
                 )
             except Exception as exc:
-                safe_msg = sanitize_knowledge_text(redact_secrets_in_text(str(exc)), max_chars=160)
+                safe_msg = sanitize_knowledge_text(_redact_secrets(str(exc)), max_chars=160)
                 res = McpServerHealth(
                     name=server.provider_label,
                     available=False,
@@ -655,7 +660,7 @@ class StreamableHttpOutboundMcpConnector:
                 result_obj = rpc_resp.get("result")
                 if not isinstance(result_obj, Mapping) or bool(result_obj.get("isError", False)):
                     continue
-                body = redact_secrets_in_text(_extract_tool_text(result_obj))
+                body = _redact_secrets(_extract_tool_text(result_obj))
                 if not body.strip():
                     continue
                 items.append(
