@@ -7,6 +7,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
+
 from configs.settings import Settings
 from knowledge.connectors import (
     KnowledgeConnector,
@@ -20,6 +22,11 @@ from knowledge.jira import JiraConnector
 from knowledge.linear import LinearConnector
 from knowledge.mcp_runtime import McpConnectorRuntime
 from knowledge.multi_repo import MultiRepoConnector
+from knowledge.outbound_mcp_bridge import (
+    StreamableHttpOutboundMcpConnector,
+    extract_pr_author_login,
+    resolve_outbound_mcp_servers,
+)
 from knowledge.relevance import DEFAULT_CONNECTOR_RELEVANCE_THRESHOLD, score_connector_items
 from knowledge.web_search import McpWebSearchConnector
 from rag.retriever import AgentDimension, RetrievalResult
@@ -44,9 +51,19 @@ def load_connector_context(
     env: dict[str, str] | None = None,
     retrieval_result: Any | None = None,
     query_extra: str = "",
+    mcp_http_transport: httpx.AsyncBaseTransport | None = None,
+    allow_private_mcp_hosts: bool = False,
+    resolve_mcp_dns: bool = True,
 ) -> ConnectorContextBundle:
     """Load enabled connector snippets and merge them into retrieval context."""
-    connectors = _enabled_connectors(settings, env=env)
+    connectors = _enabled_connectors(
+        settings,
+        env=env,
+        pr_payload=pr_payload,
+        mcp_http_transport=mcp_http_transport,
+        allow_private_mcp_hosts=allow_private_mcp_hosts,
+        resolve_mcp_dns=resolve_mcp_dns,
+    )
     if not connectors:
         return ConnectorContextBundle(retrieval_result=_coerce_retrieval_result(retrieval_result))
 
@@ -113,11 +130,34 @@ def _enabled_connectors(
     settings: Settings,
     *,
     env: dict[str, str] | None,
+    pr_payload: Any = None,
+    mcp_http_transport: httpx.AsyncBaseTransport | None = None,
+    allow_private_mcp_hosts: bool = False,
+    resolve_mcp_dns: bool = True,
 ) -> list[KnowledgeConnector]:
     connectors = settings.knowledge.connectors
     enabled: list[KnowledgeConnector] = []
     if connectors.mcp.enabled:
         enabled.append(McpConnectorRuntime(connectors.mcp))
+    pr_author = extract_pr_author_login(
+        pr_payload,
+        skip_authors=settings.review.skip_authors,
+    )
+    outbound_mcp_servers = resolve_outbound_mcp_servers(
+        settings,
+        pr_author=pr_author,
+    )
+    if outbound_mcp_servers:
+        enabled.append(
+            StreamableHttpOutboundMcpConnector(
+                outbound_mcp_servers,
+                env=env,
+                http_transport=mcp_http_transport,
+                allow_private_hosts=allow_private_mcp_hosts,
+                resolve_dns=resolve_mcp_dns,
+                max_items=connectors.mcp.max_items,
+            )
+        )
     if connectors.web_search.enabled:
         enabled.append(McpWebSearchConnector(connectors.web_search, connectors.mcp))
     if connectors.multi_repo.enabled:

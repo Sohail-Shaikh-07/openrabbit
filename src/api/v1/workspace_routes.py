@@ -151,8 +151,16 @@ class CreateWorkspaceMcpServerRequest(BaseModel):
 
     name: str = Field(min_length=1, max_length=64)
     url: str = Field(min_length=8, max_length=512)
+    auth_token_env: str | None = Field(default=None, max_length=128)
     allowed_tools: list[str] = Field(default_factory=list, max_length=50)
     timeout_seconds: int = Field(default=10, ge=1, le=120)
+
+    @field_validator("auth_token_env")
+    @classmethod
+    def _check_auth_token_env(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return _validate_env_identifier(value, field_label="auth_token_env")
 
     @field_validator("name")
     @classmethod
@@ -517,6 +525,7 @@ class WorkspaceConnectionsStore:
             name=payload.name,
             transport="streamable-http",
             url=validated_url,
+            auth_token_env=payload.auth_token_env,
             allowed_tools=payload.allowed_tools,
             timeout_seconds=payload.timeout_seconds,
         )

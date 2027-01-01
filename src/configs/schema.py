@@ -514,6 +514,7 @@ class McpServerSettings(BaseModel):
     command: str | None = None
     args: list[str] = Field(default_factory=list)
     url: str | None = None
+    auth_token_env: str | None = None
     allowed_tools: list[str] = Field(default_factory=list)
     allowed_resources: list[str] = Field(default_factory=list)
     timeout_seconds: int = Field(default=10, ge=1, le=120)
@@ -533,6 +534,20 @@ class McpServerSettings(BaseModel):
             return None
         stripped = value.strip()
         return stripped or None
+
+    @field_validator("auth_token_env")
+    @classmethod
+    def _validate_auth_token_env(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            return None
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", stripped):
+            raise ValueError(
+                "auth_token_env must be an environment variable identifier (e.g. MCP_BEARER_TOKEN)"
+            )
+        return stripped
 
     @field_validator("allowed_tools", "allowed_resources", "args")
     @classmethod
