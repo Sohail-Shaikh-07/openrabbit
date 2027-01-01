@@ -29,6 +29,13 @@ from knowledge.linear import (
 )
 from knowledge.mcp_runtime import McpConnectorRuntime, McpServerHealth, mcp_sdk_available
 from knowledge.multi_repo import MultiRepoConnector
+from knowledge.outbound_mcp_bridge import (
+    OutboundMcpScope,
+    ResolvedOutboundMcpServer,
+    StreamableHttpOutboundMcpConnector,
+    extract_pr_author_login,
+    resolve_outbound_mcp_servers,
+)
 from knowledge.registry import (
     ConnectorHealthResult,
     KnowledgeConnectorRegistry,
@@ -65,12 +72,17 @@ __all__ = [
     "McpServerHealth",
     "McpWebSearchConnector",
     "MultiRepoConnector",
+    "OutboundMcpScope",
+    "ResolvedOutboundMcpServer",
+    "StreamableHttpOutboundMcpConnector",
     "build_connector_registry",
     "extract_jira_issue_keys",
     "extract_linear_issue_ids",
+    "extract_pr_author_login",
     "load_connector_context",
     "mcp_sdk_available",
     "normalize_knowledge_items",
+    "resolve_outbound_mcp_servers",
     "sanitize_knowledge_text",
     "score_connector_items",
 ]
